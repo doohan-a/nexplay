@@ -46,11 +46,6 @@ You do this at your own risk.
 - [Playing](docs/PLAYING.md): keys, joysticks, a game's own settings, Raspberry Pi programs.
 - [Developing](docs/DEVELOPING.md): the source, building, and working on the console from a PC.
 
-## What isn't here
-
-No games, and no ROMs or system files that belong to others. The scripts fetch what's needed from where it's published:
-the Sinclair 48K ROM (copyright Amstrad, who allow it to be distributed for emulators), NextZXOS if you ask for it, and
-TheC64 community's boot files, from PCUAE's kit.
 
 ## Thanks
 
