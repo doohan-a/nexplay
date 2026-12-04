@@ -9,7 +9,7 @@ doesn't need PCUAE.
 | | |
 | :---: | :---: |
 | ![nexplay's menu of games](docs/images/menu.png) | ![RainSPI: a rainy street at night](docs/images/rainspi-street.png) |
-| The menu | [RainSPI](https://matrixlyn.itch.io/rainspi), by TK Wong (4bitStudio) |
+| The menu | [RainSPI](https://matrixlyn.itch.io/rainspi), by 4bitStudio |
 | ![Multara: an isometric board with heroes and foes](docs/images/multara.png) | ![Atic Atac: the knight and some monsters in a castle room](docs/images/atic-atac.png) |
 | [Multara](https://multaragames.itch.io/multara), by MultaraGames | [Atic Atac Remake](https://9bitcolor.itch.io/atic-atac-next), by 9bitcolor |
 | ![NextZXOS's menu](docs/images/nextzxos.png) | ![Multara with scanlines, the CRT curve and RF noise](docs/images/look-all.jpg) |

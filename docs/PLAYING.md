@@ -41,7 +41,7 @@ Left, right or Enter change these at once, in either menu. They're kept in `nexp
 | CRT CURVE | Flat, light or strong: the bulge of an old TV's screen, darker towards the corners. |
 | RF NOISE | Off, light or heavy: an aerial lead's static, wobbling lines and bleeding colours. |
 
-Close up, the same corner of [RainSPI](https://matrixlyn.itch.io/rainspi) (by TK Wong):
+Close up, the same corner of [RainSPI](https://matrixlyn.itch.io/rainspi) (by 4bitStudio):
 
 ![The same close-up with everything off, smooth scaling, medium scanlines and heavy RF noise](images/look-close-up.png)
 
@@ -59,7 +59,7 @@ as well:
 | ![Multara's title screen](images/multara-title.png) | ![Atic Atac's title screen](images/atic-atac-title.png) |
 | [Multara](https://multaragames.itch.io/multara), by MultaraGames | [Atic Atac Remake](https://9bitcolor.itch.io/atic-atac-next), by 9bitcolor |
 | ![RainSPI's village, with a light CRT curve and scanlines](images/rainspi.jpg) | ![NextZXOS's Browser](images/nextzxos-browser.png) |
-| [RainSPI](https://matrixlyn.itch.io/rainspi), by TK Wong (4bitStudio) | [NextZXOS](https://www.specnext.com/latestdistro/): the Browser |
+| [RainSPI](https://matrixlyn.itch.io/rainspi), by 4bitStudio | [NextZXOS](https://www.specnext.com/latestdistro/): the Browser |
 
 ## A game's own keys
 
@@ -82,7 +82,7 @@ PC keys by name: `a`-`z`, `0`-`9`, `enter`, `escape`, `backspace`, `tab`, `space
 ## Raspberry Pi programs
 
 Some programs for the KS2 and KS3 Nexts do their work on the Next's Pi Zero, which writes straight into the Next's memory
-over SPI ([RainSPI](https://matrixlyn.itch.io/rainspi), by TK Wong: the Pi works out a storm, the Z80 only copies the changes in). nexplay runs the Pi's own
+over SPI ([RainSPI](https://matrixlyn.itch.io/rainspi), by 4bitStudio: the Pi works out a storm, the Z80 only copies the changes in). nexplay runs the Pi's own
 program, unchanged, on one of the cores it leaves free: put it beside the `.nex` with the same name and no extension
 (`RainSPI.nex`, `rainspi`: a folder as it's downloaded) and start the `.nex`. It is run with `spiserve`; a `pi =` line in
 the `.keys` file names another program or other arguments. No installing, and none of the `.bas` loaders.

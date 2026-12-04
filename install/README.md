@@ -57,7 +57,7 @@ the command above. It downloads the official emulator package from the Spectrum 
 stick (1.1 GB, so it takes 5 to 10 minutes), and it's then first in nexplay's menu. Running it again never replaces a
 NextZXOS that's already there: what you've saved is inside its card image.
 
-**Games that use the Next's Raspberry Pi** (TK Wong's [RainSPI](https://matrixlyn.itch.io/rainspi), for one) work too: copy the whole folder into
+**Games that use the Next's Raspberry Pi** (4bitStudio's [RainSPI](https://matrixlyn.itch.io/rainspi), for one) work too: copy the whole folder into
 `ZX-Next-Games`. The Pi's program has to be beside the `.nex`, with the same name and no extension, and any MP3 it plays
 in the same folder:
 
