@@ -44,11 +44,20 @@ says what each part is and where it comes from.)
 
 ## 1. The stick
 
+First find out which **drive letter** Windows gave your stick:
+
+1. Plug the stick into the PC and open **File Explorer** (Windows key + E), then **This PC**.
+2. Look for the stick under *Devices and drives*. Its letter is in brackets after its name, such as `USB Drive (E:)`.
+3. If you're not sure which one it is, unplug the stick and see which drive disappears, then plug it back in.
+
+`E:` below is only an example: **put your own stick's letter in its place**. If yours is `F:`, the command ends in
+`-Drive F:`. Check it before you press Enter, so the files don't go onto another drive.
+
 ```
 powershell -ExecutionPolicy Bypass -File install\Prepare-Stick.ps1 -Drive E:
 ```
 
-That makes `E:\nexplay\` (the player) and `E:\ZX-Next-Games\`. Copy your `.nex` games into `ZX-Next-Games` (a game that
+That makes two folders on the stick, `nexplay` (the player) and `ZX-Next-Games`. Copy your `.nex` games into `ZX-Next-Games` (a game that
 comes with its own folder can keep it). Add `-UsbShell` for a root shell over USB from a PC (for development, with
 `tools\specsh.ps1`); leave it off otherwise. Run it again after a new build to update the player.
 
