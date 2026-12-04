@@ -1,0 +1,77 @@
+#!/bin/sh
+# nexplay's boot for THESpectrum: /etc/init.d/S97nexplay on the console's NAND, the only file it adds there (delete it
+# to have the console's boot exactly as before; install puts it there, from a stock console, over FEL). The
+# stock rcS runs it before the stock menu's S99skyline (and PCUAE's S98, if PCUAE was ever installed); it waits for the
+# USB stick, and if the stick has nexplay on it (nexplay/ at the top, or PCUAE's Modes/ZEsarUX_Mode/nexplay/), mounts
+# it at /tmp/pcu (and /mnt2, if there), hides S98 and S99 for this boot (/dev/null bound over them: rcS passes over
+# what isn't a file) and starts nexplay, with no splash and no waiting beyond the stick's (and the stock launcher's,
+# for a moment: it's what switches the HDMI output on). It steps aside, and the boot goes on as before (the stock menu,
+# or PCUAE), when there's no stick, when the stick has no nexplay, or when the stick's top folder has a file named
+# "nexplay-off" (or "use-pcuae"). If nexplay won't start (three times in a row within 5 s), the stock menu is started.
+# A log of the boot, with seconds since power on: nexplay-boot.txt at the top of the stick.
+# The way in (FEL, a rescue system's shell, the stock rcS's order) was shown by PCUAE (Spannernick and co).
+[ "$1" = start ] || exit 0
+
+S=/tmp/pcu
+T0=$(cut -d' ' -f1 /proc/uptime)
+msg() { echo "[$(cut -d' ' -f1 /proc/uptime)] $*" >> /tmp/nexplay-boot.txt; }
+msg "S97nexplay (rcS reached it at ${T0}s)"
+
+# the stick: as soon as it's there (up to 10 s)
+i=0
+while [ ! -b /dev/sda1 ] && [ $i -lt 100 ]; do sleep 0.1 2>/dev/null || usleep 100000; i=$((i + 1)); done
+if [ ! -b /dev/sda1 ]; then msg "no USB stick: the boot goes on as before"; exit 0; fi
+mkdir -p $S
+if ! mount -t vfat -o rw,noatime /dev/sda1 $S 2>>/tmp/nexplay-boot.txt; then msg "can't mount the stick"; exit 0; fi
+msg "stick mounted"
+D=$S/nexplay; [ -e $D/nexplay-start.sh ] || D=$S/Modes/ZEsarUX_Mode/nexplay
+if [ -e $S/nexplay-off ] || [ -e $S/use-pcuae ] || [ ! -e $D/nexplay ] || [ ! -e $D/nexplay-start.sh ]; then
+	msg "nexplay-off (or use-pcuae) on the stick, or no nexplay there: the boot goes on as before"
+	cat /tmp/nexplay-boot.txt >> $S/nexplay-boot.txt 2>/dev/null
+	umount $S
+	exit 0
+fi
+[ -d /mnt2 ] && mount --bind $S /mnt2 2>/dev/null       # (where PCUAE has it: some of its scripts and ours look there)
+
+# this boot only: the stock menu (S99) and PCUAE's start (S98, if there) not run
+for f in /etc/init.d/S98* /etc/init.d/S99*; do
+	[ -f "$f" ] && mount --bind /dev/null "$f" && msg "hidden for this boot: $f"
+done
+
+# nexplay, in the background (rcS goes on and ends)
+(
+	for c in /sys/devices/system/cpu/cpu[1-9]*/online; do [ -w "$c" ] && echo 1 > "$c"; done
+	for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do
+		[ -w "$g" ] && grep -qw performance "${g%governor}available_governors" 2>/dev/null && echo performance > "$g"
+	done
+	# the HDMI output: the stock launcher (skyline, and the stock menu it starts, manhattan) switches it on; with
+	# neither the TV has no signal. They're stopped once the display driver says the HDMI output is on (stopped too
+	# soon, as the menu appears, it isn't yet), or after 8 s
+	if [ -x /usr/bin/skyline ]; then
+		/usr/bin/skyline < /dev/null > /dev/null 2>&1 &
+		i=0
+		while ! grep -q "hdmi output" /sys/class/disp/disp/attr/sys 2> /dev/null && [ $i -lt 80 ]; do sleep 0.1; i=$((i + 1)); done
+		killall -9 manhattan skyline 2> /dev/null
+		if grep -q "hdmi output" /sys/class/disp/disp/attr/sys 2> /dev/null; then msg "HDMI on after $i tenths of a second (skyline and its menu stopped)"
+		else msg "HDMI not on after 8 s (skyline and its menu stopped)"; fi
+	fi
+	fails=0
+	while :; do
+		msg "starting nexplay ($D)"
+		cat /tmp/nexplay-boot.txt > $S/nexplay-boot.txt 2>/dev/null
+		t=$(cut -d. -f1 /proc/uptime)
+		/bin/sh $D/nexplay-start.sh
+		msg "nexplay ended"
+		sync
+		if [ $(( $(cut -d. -f1 /proc/uptime) - t )) -lt 5 ]; then fails=$((fails + 1)); else fails=0; fi
+		if [ $fails -ge 3 ]; then
+			msg "nexplay won't start: the stock menu instead"
+			cat /tmp/nexplay-boot.txt > $S/nexplay-boot.txt 2>/dev/null
+			umount /etc/init.d/S99skyline 2>/dev/null
+			/etc/init.d/S99skyline start
+			exit 0
+		fi
+		sleep 1
+	done
+) < /dev/null > /dev/null 2>&1 &
+exit 0

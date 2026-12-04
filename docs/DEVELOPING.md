@@ -1,0 +1,121 @@
+# nexplay, for developers
+
+| Where | What it is |
+| --- | --- |
+| `src/nextcore.c`, `.h` | The Next: Z80N, memory, Layer 2, tilemap, sprites, palettes, DMA, AY sound, DivMMC, esxDOS files. |
+| `src/nexplay.c` | The player: full screen with SDL2 (opened at run time from the system's `libSDL2-2.0.so.0`), keys, joystick, sound, a menu of a folder's games. |
+| `src/crt.c`, `.h` | The CRT picture (OpenGL ES on the console's Mali-400). |
+| `src/nextpi.c`, `.h` | The Next's Raspberry Pi: runs a Pi program on another of this machine's cores (Linux only). |
+| `src/nextpi-wsl.c` | The same for `nexwin`, with the Pi's program in WSL. |
+| `src/nextmp3.c`, `.h` | The MP3s a game has the Pi play. |
+| `src/nexrun.c` | No window: `trace`, `shot` (PPM screenshots), `bench` and `boot` (NextZXOS). |
+| `src/nexwin.c` | The player in a window on Windows (GDI, waveOut, XInput: nothing to install), for trying games on a PC. F2 picks a game, Esc quits; click the picture to capture the mouse, F1 lets it go. |
+| `console/` | What runs on THESpectrum round nexplay: its boot script, its start script, and the USB shell. |
+| `install/` | Installing on THESpectrum, the USB stick, and making the package for other people. |
+| `tools/` | The console from a PC over USB (`specsh.ps1`, `specdeploy.ps1`, `specfastboot.ps1`), card images, a Z80 disassembler, profiles. |
+| `build.sh` | Builds it all with [Zig](https://ziglang.org)'s C compiler. |
+
+## Build
+
+```
+ZIG=/path/to/zig sh build.sh
+```
+
+(`ZIG` isn't needed if `zig` is on the PATH; `specdeploy.ps1` builds too, and goes by the same.) On Windows, run it in
+Git Bash. It gives `build/arm/nexplay` and `build/arm/nexrun` (32-bit ARM Linux, hard float, glibc 2.28 or later),
+`build/nexrun` for this machine, and on Windows `build/nexwin.exe`.
+
+The package for other people, `build/nexplay-thespectrum.zip`, is made by `install/Make-Package.ps1`: see the end of
+[install/README.md](../install/README.md).
+
+## Test without a window
+
+```
+build/nexrun shot game.nex out_dir "300,k:space,200,s:menu"      # screenshots
+build/nexrun trace game.nex "300,k:space,200" > a.txt            # a line a frame, to compare two builds
+```
+
+Steps: a number runs that many frames, `s:name` saves a screenshot, `k:key` taps a key, `K:key` holds it, `U:key` lets go.
+
+## NextZXOS
+
+The core boots NextZXOS from System/Next's emulator package (`sn-emulator-*.zip`: `enNextZX.rom`, `enNxtmmc.rom` and
+an SD card image), without the FPGA's boot firmware: to its welcome screen, the menu, the Browser and NextBASIC.
+
+In the players, an SD card image (`.img`) with `enNextZX.rom` and `enNxtmmc.rom` beside it is NextZXOS: nexplay's menu
+shows it first, as NEXTZXOS (on the stick, say, `ZX-Next-Games/NextZXOS/`: the two ROMs and `cspect-next-1gb.img`),
+and nexwin opens it as it does a `.nex`. NextZXOS writes to the image as to a real card, so keep a copy of the
+original. Esc (or Home) goes back to nexplay's menu, as from a game.
+
+```
+NEXRUN_ROM=enNextZX.rom build/nexrun boot enNxtmmc.rom cspect-next-1gb.img out_dir "200,k:space,150,s:menu"
+```
+
+The card's image is read-only unless `NEXRUN_SDWRITE=1` (then NextZXOS writes to it). What this needed: DivMMC's
+automap as the hardware has it (nextregs 0xB8-0xBB, the ROM 3-only entry points, the off area), nextreg 0x8E's ROM
+bits, the alternate ROM (0x8C), any 128K paging putting the ROM back in slots 0-1, the palette and clip windows read
+back, and the card's writes and its CSD.
+
+The Timex screen modes (port 0xFF: the second screen, hi-colour, and the 512x192 hi-res NextZXOS shows text in, 64 or
+85 columns) are there. The players draw 640 across while hi-res, the tilemap's 80 columns or Layer 2's 640x256 is on,
+so every pixel of them shows (`nx_render_wide`); otherwise, and in `nexrun`, 320
+(`NEXRUN_WIDE=1`: `nexrun`'s screenshots as the players draw).
+
+## On THESpectrum, without PCUAE
+
+`install/` puts nexplay on a stock THESpectrum with no PCUAE: one boot script on the console's NAND (over FEL: our own
+`sunxi-fel` build, and a rescue system made from THESpectrum's own kernel), and a stick with `nexplay/` and
+`ZX-Next-Games/`. The console then boots straight into nexplay. See [install/README.md](../install/README.md);
+`install/Make-Package.ps1` makes a zip of it all, with the FEL parts.
+
+## With PCUAE
+
+nexplay can also live on a PCUAE stick, with:
+
+- `Modes/ZEsarUX_Mode/nexplay/`: `nexplay`, `nexrun`, `nexplay-start.sh`, and an empty file `enabled`.
+- `Modes/ZEsarUX_Mode/zesarux-launcher.sh`: where it starts ZEsarUX, it starts `nexplay/nexplay-start.sh` instead when
+  `nexplay/enabled` is there. Delete `enabled` to have ZEsarUX back.
+- `ZX-Next-Games/`: the games. Their files (saves) go in `ZX-Next-Games/saves/`.
+
+`nexplay-log.txt` at the top of the stick says what the player found (video, sound, joysticks, keys it doesn't know)
+and its speed every 5 seconds. A file `nexplay/bench` adds speed tests before the menu (of the games it names, a line
+each, or of the first game).
+
+### Fast boot (PCUAE left out)
+
+PCUAE's start takes about 45 s to reach nexplay (banners, a copyright screen, fixed waits). `console/S97nexplay`,
+put on the console's NAND as `/etc/init.d/S97nexplay` (the one file it adds there), runs before PCUAE's own start
+(S98) and the stock menu's (S99): it waits only for the stick, mounts it where PCUAE would (`/tmp/pcu`, `/mnt2`),
+hides S98 and S99 for that boot (`/dev/null` bound over them), has the stock launcher (`skyline`, with its menu
+`manhattan`) switch the HDMI output on and stops them as soon as the display driver says it is (without them the TV
+has no signal), and starts `nexplay-start.sh`: the menu is up about 4.5 s after the kernel starts. It steps aside, and the boot is as before, with no stick, a stick without nexplay, or a
+file named `use-pcuae` at the top of the stick; if nexplay won't start (three times within 5 s) it starts the stock
+menu. Its log: `nexplay-boot.txt` at the top of the stick.
+
+```
+& tools/specfastboot.ps1 -Install -Reboot      # on the NAND, and the console restarted
+& tools/specfastboot.ps1                       # is it there; the last boot's log
+& tools/specfastboot.ps1 -Remove -Reboot       # off again: PCUAE's boot as before
+```
+
+(The console's init takes `reboot` and does nothing: `reboot -f`, after a `sync`.)
+
+### From a PC, over USB
+
+With an empty file `nexplay/usb-serial` (and `usb-serial.sh` beside it), nexplay's start makes THESpectrum's OTG port a
+USB serial device with a root shell on it. That port is the main-board USB-A socket, next to HDMI (keep the stick,
+keyboard and joysticks on the daughter board's sockets); connect a USB-A to USB-A cable from the PC to it once nexplay
+has started (the console still powered from its USB-C socket). Windows sees a COM port; then, from PowerShell:
+
+```
+& tools/specsh.ps1 'tail /tmp/pcu/nexplay-log.txt'          # a command
+& tools/specsh.ps1 -Put build/arm/nexplay /tmp/pcu/...      # a file there (MD5 checked); -Get, one back
+& tools/specdeploy.ps1 -Game ATICATAC.NEX -Wait 30          # build, copy what changed, restart nexplay,
+                                                            # play it, then the picture and the speed log
+```
+
+nexplay takes commands from `/tmp/nexplay-cmd` (`play /path/game.nex`, `menu`, `restart`, `shot /path/file.ppm`,
+`key enter`, `type 10 PRINT "HI"\n`: typed on the Spectrum's keys, `\n` ENTER, `\p` a second's pause; specdeploy's
+`-Type`, and nexrun's `T:` step, where `\c` is a comma; `home`, as the Home key; `nav up`, `down`, `left`, `right`,
+`enter`, the pause menu's keys); `restart` exits 42 and `nexplay-start.sh` starts it again. `nexplay-relaunch.sh` does that once by hand
+for a nexplay from before the start script knew how.

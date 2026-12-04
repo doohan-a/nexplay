@@ -1,0 +1,65 @@
+# Playing with nexplay
+
+Put your `.nex` games in `ZX-Next-Games` on the stick; a game that comes with its own folder can keep it. For NextZXOS,
+see [install/README.md](../install/README.md).
+
+## Keys
+
+Letters and digits, SPACE, ENTER, Shift as CAPS SHIFT, Ctrl as SYMBOL SHIFT (THESpectrum's own
+SYMBOL SHIFT comes through as Ctrl), Backspace as DELETE, and the arrows as the Spectrum's cursor keys (CAPS + 5 to 8).
+A joystick is the Kempston joystick (its buttons all fire); for a game that wants keys instead, its `.keys` file says so (below). Esc, Home (THESpectrum's key on the back) and F5 pause the game: it stops where it is, and a menu over its picture
+changes its CPU speed and the display (scanlines, scaling, CRT curve, RF noise), at once; Home again goes on from where
+it stopped, with the changes, and QUIT GAME goes back to the games. A USB mouse is the Kempston mouse.
+
+## Games' files, ROMs and speed
+
+A game's folder is its SD card: the root is the folder the `.nex` is in, and a program can list it, go into its folders and open files there by name (NextSIDplayer's `pt3` folder, say). Programs that call the Spectrum's ROM (those made with NextBuild, as NextSIDplayer) need `48.rom`, the Sinclair 48K ROM (ZEsarUX has it), beside `nexplay` (or `nexwin.exe`), beside the game, or named by `NEXT_ROM`; NextZXOS's own ROM 3 (`enNextZX.rom`) needs NextZXOS round it and doesn't do.
+
+The CTC timers and their interrupts are there (NextSID's sound uses them). It says it is core 3.03.00, and has that core's zxnDDMA blitter (rectangles, fills, a transparent colour, Layer 2 X,Y, physical addresses: Vortex needs it).
+
+The CPU runs at the speed a program sets (nextreg 0x07), 3.5 MHz until it does, as the Next; `speed` in a game's `.keys` file forces one, and in nexwin F3 goes round them (shown in the title).
+
+## The menu
+
+The menu's last line, SHUT DOWN (press it twice), switches the console off. Above it, SCANLINES (off, light, medium,
+strong: a second layer over the picture, darkening the edges of each of the Next's 256 lines, even at any scale) and
+SCALING (fit, whole steps, smooth): left/right or Enter change them, at once, and they're kept in
+`nexplay-settings.txt` beside nexplay.
+
+## A game's own keys
+
+`game.keys` beside `game.nex` (not `.cfg`: some games bring their own), a line a key:
+
+```
+left = 5                 # a PC key = Spectrum keys (several with +), or kempston:up/down/left/right/fire
+joy_up = kempston:up     # the joystick: joy_up, joy_down, joy_left, joy_right, joy_button0 to joy_button31
+joy_button1 = x
+# (a game played with Q A O P and SPACE: joy_up = q, joy_down = a, joy_left = o, joy_right = p, joy_button0 = space)
+quit = f10               # another key for the pause menu (as Home)
+pi = rainspi spiserve    # the Raspberry Pi's program and its arguments (below), or none
+speed = 3.5              # the CPU at 3.5, 7, 14 or 28 MHz whatever the game asks for (a game made for 3.5 MHz that runs too fast)
+```
+
+PC keys by name: `a`-`z`, `0`-`9`, `enter`, `escape`, `backspace`, `tab`, `space`, `left`, `right`, `up`, `down`,
+`home`, `end`, `f1`-`f10`, `lshift`, `rshift`, `lctrl`, `rctrl`, `lalt`, `ralt`, `minus`, `equals`, `comma`,
+`period`, `slash`. `none` takes a key's binding away.
+
+## Raspberry Pi programs
+
+Some programs for the KS2 and KS3 Nexts do their work on the Next's Pi Zero, which writes straight into the Next's memory
+over SPI (TK Wong's RainSPI: the Pi works out a storm, the Z80 only copies the changes in). nexplay runs the Pi's own
+program, unchanged, on one of the cores it leaves free: put it beside the `.nex` with the same name and no extension
+(`RainSPI.nex`, `rainspi`: a folder as it's downloaded) and start the `.nex`. It is run with `spiserve`; a `pi =` line in
+the `.keys` file names another program or other arguments. No installing, and none of the `.bas` loaders.
+
+What it has: the SPI link (memory, block RAM and nextregs, when nextreg 0xA0 bit 1 is on), and its sound, through `aplay`.
+And its MP3s: `mpg123 ... song.mp3`, sent to the Pi's shell over the UART, plays the `song.mp3` in the game's folder, and
+`pkill mpg123` stops it (`nextmp3.c`, with the machine's own libmpg123; RainSPI's opening logo).
+What it hasn't: the older GPIO link, the rest of the Pi's shell (any other line is only logged), and SPI's commands for pausing and resetting the Z80. It runs as nexplay
+does, as root on THESpectrum: only use Pi programs you trust. The log's "Pi:" lines say what it did, and
+`/tmp/nexplay-pi/log.txt` what it printed. To test on a Linux PC: `NEXRUN_PI=program nexrun shot ...`, with the Pi's
+program built for that PC.
+
+On Windows, `nexwin.exe` does the same through WSL (`nextpi-wsl.c`): the Pi's program runs there, under `nextpi-wsl`
+(`build.sh` puts it beside `nexwin.exe`), and the picture, sound and keys stay nexwin's. The program beside the `.nex` must
+be one built for a PC (x86-64 Linux), not the Pi's own. Its log is `nextpi-log.txt`, beside `nexwin.exe`.

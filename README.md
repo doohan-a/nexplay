@@ -1,0 +1,52 @@
+# nexplay
+
+ZX Spectrum Next games on **THESpectrum**. Switch the console on and, about 4.5 seconds later, you're in a menu of your
+Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too.
+
+nexplay is a Next emulator written in C for the console's small processor, with the scripts that put it there. It
+doesn't need PCUAE.
+
+## What it does
+
+- Layer 2, tilemap, sprites, the Z80N at 3.5 to 28 MHz, DMA, AY sound, sampled sound, and the mouse and joystick.
+- The Home key on the back pauses a game: change its speed or the picture, then carry on.
+- Scanlines, smooth or whole-step scaling, and a CRT picture with a curve and RF noise.
+- Your own keys and joystick buttons for each game.
+- Programs for the Next's Raspberry Pi, such as RainSPI, with the Pi's part on one of the console's spare cores.
+
+It's an emulator still being worked on: not every Next program runs.
+
+## Install it
+
+You need a Windows PC, a FAT32 USB stick, a USB-A to USB-A cable and a small screwdriver. The console is opened once, to
+press a button inside, and one small file is added to it. Without the stick it starts its own menu as before, and the
+file can be taken off again.
+
+1. Download `nexplay-thespectrum.zip` from [Releases](https://github.com/doohan-a/nexplay/releases) and unzip it (or
+   [build it](docs/DEVELOPING.md)).
+2. Follow the **[install guide](install/README.md)**.
+
+You do this at your own risk. The scripts have been used on one THESpectrum, which had had PCUAE on it before.
+
+## More
+
+- [Playing](docs/PLAYING.md): keys, joysticks, a game's own settings, Raspberry Pi programs.
+- [Developing](docs/DEVELOPING.md): the source, building, and working on the console from a PC.
+
+## What isn't here
+
+No games, and no ROMs or system files that belong to others. The scripts fetch what's needed from where it's published:
+the Sinclair 48K ROM (copyright Amstrad, who allow it to be distributed for emulators), NextZXOS if you ask for it, and
+TheC64 community's boot files, from PCUAE's kit.
+
+## Thanks
+
+To **PCUAE** (Spannernick and co) and **TheC64 community**, who showed how these consoles can be opened up;
+[linux-sunxi](https://linux-sunxi.org) for `sunxi-fel`; [JNext](https://github.com/jorgegv/jnext), whose findings got
+Atic Atac Next going; and the Spectrum Next team.
+
+nexplay isn't connected with Retro Games Ltd, SpecNext Ltd, Amstrad or Sky.
+
+## Licence
+
+[GNU GPL, version 3](LICENSE). The package's `fel\THIRD-PARTY.txt` says what in it is other people's, and under what licence.

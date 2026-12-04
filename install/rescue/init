@@ -1,0 +1,47 @@
+#!/bin/sh
+# nexplay's rescue system for THESpectrum: THESpectrum's own kernel and boot ramdisk (from its boot partition, nanda),
+# with this /init in place of the one that mounts the system partition and starts it. Loaded into RAM over FEL
+# (Install-TheSpectrum.ps1), it loads the NAND driver as the console's own boot does, then gives a root shell over USB
+# serial on the port FEL used (the USB-C socket), for the installer to add or take away /etc/init.d/S97nexplay on the
+# system partition (nandb). Nothing is mounted or written until the installer asks; switching off leaves no trace.
+# The idea, and the way to do it, is from TheC64 community's FEL rescue boot and PCUAE (Spannernick and co).
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs none /dev
+mkdir -p /tmp
+exec >> /dev/ttyS0 2>&1
+echo
+echo "nexplay rescue system for THESpectrum ($(uname -r))"
+
+insmod /lib/modules/$(uname -r)/nand.ko
+i=0
+while [ ! -b /dev/nandb ] && [ $i -lt 30 ]; do sleep 1; i=$((i + 1)); done
+[ -b /dev/nandb ] && echo "NAND: nanda, nandb there" || echo "NAND: no nandb (the NAND driver didn't find it)"
+
+# the USB OTG port as a USB serial device (Android's gadget, its "acm" function), as the FEL rescue boot does it
+G=/sys/class/android_usb/android0
+R=/sys/bus/platform/devices/sunxi_usb_udc/otg_role
+echo 0 > $G/enable
+echo 0 > $R
+sleep 2
+echo 0 > $G/bDeviceClass
+echo "TheSpectrum" > $G/iManufacturer
+echo "nexplay rescue" > $G/iProduct
+echo acm > $G/functions
+echo 1 > $G/f_acm/instances
+echo 1 > $G/enable
+sleep 2
+echo 2 > $R
+echo "USB serial: $(cat $G/state 2>/dev/null)"
+
+# a shell on it, raw (no echo, no prompt), again whenever it ends; and one on the UART
+(
+	while true; do
+		[ -c /dev/ttyGS0 ] || { sleep 1; continue; }
+		stty -F /dev/ttyGS0 raw -echo 2> /dev/null
+		cd /
+		cat /dev/ttyGS0 | sh > /dev/ttyGS0 2>&1
+		sleep 1
+	done
+) &
+while true; do /sbin/getty -L ttyS0 115200 vt100 -n -l /bin/sh; sleep 1; done
