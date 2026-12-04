@@ -1,15 +1,9 @@
 # nexplay
 
-ZX Spectrum Next games on **THESpectrum**. Switch the console on and, about 6 seconds after its red light comes
-on, you're in a menu of your Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too.
+ZX Spectrum Next games and software running on Retro Games **The Spectrum**. Switch the console on and, about 6 seconds after its red light comes
+on, you're in a menu of your Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too. Generally we see about 48-50 fps for most games and software that I've tried.
 
 nexplay is a Next emulator written in C for the console's small processor, with a bunch scripts to install it.
-
-[![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)
-
-**[Download the video](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)** (2 minutes, with sound, 9 MB): switching the console on,
-[Atic Atac](https://9bitcolor.itch.io/atic-atac-next), changing the picture while it's paused, and
-[Fluid](https://shrek128.itch.io/fluid-zx-spectrum-next).
 
 | | |
 | :---: | :---: |
@@ -33,7 +27,15 @@ The games and music players aren't part of nexplay: they're their authors' own, 
 - Your own keys and joystick buttons for each game.
 - Programs for the Next's Raspberry Pi, such as RainSPI, with the Pi's part on one of the console's spare cores.
 
-It's an emulator still being worked on: not every Next program runs.
+It's an emulator still being worked on: not every Next program runs but alot do already!
+
+This video was recorded at 30fps on a phone and then cut and compressed to fit github, gameplay is much smoother in reality, but it shows boot up time pretty well.
+[![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)
+
+**[Download the video](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)** (2 minutes, with sound, 9 MB): switching the console on,
+[Atic Atac](https://9bitcolor.itch.io/atic-atac-next), changing the picture while it's paused, and
+[Fluid](https://shrek128.itch.io/fluid-zx-spectrum-next).
+
 
 ## Install it
 
