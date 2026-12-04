@@ -6,6 +6,18 @@ Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too.
 nexplay is a Next emulator written in C for the console's small processor, with the scripts that put it there. It
 doesn't need PCUAE.
 
+| | |
+| :---: | :---: |
+| ![nexplay's menu of games](docs/images/menu.png) | ![RainSPI: a rainy street at night](docs/images/rainspi-street.png) |
+| The menu | [RainSPI](https://matrixlyn.itch.io/rainspi), by TK Wong (4bitStudio) |
+| ![Multara: an isometric board with heroes and foes](docs/images/multara.png) | ![Atic Atac: the knight and some monsters in a castle room](docs/images/atic-atac.png) |
+| [Multara](https://multaragames.itch.io/multara), by MultaraGames | [Atic Atac Remake](https://9bitcolor.itch.io/atic-atac-next), by 9bitcolor |
+| ![NextZXOS's menu](docs/images/nextzxos.png) | ![Multara with scanlines, the CRT curve and RF noise](docs/images/look-all.jpg) |
+| [NextZXOS](https://www.specnext.com/latestdistro/) | Multara with scanlines, CRT curve and RF noise on |
+
+The games aren't part of nexplay: they're their authors' own, at the links. There's more on
+[how the picture can look](docs/PLAYING.md#the-picture).
+
 ## What it does
 
 - Layer 2, tilemap, sprites, the Z80N at 3.5 to 28 MHz, DMA, AY sound, sampled sound, and the mouse and joystick.

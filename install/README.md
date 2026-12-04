@@ -34,11 +34,13 @@ says what each part is and where it comes from.)
 
 ## What you need
 
-- A Windows PC, and a **USB-A to USB-A cable** from it to the console: to the USB socket on the back, next to HDMI. (A
+- A Windows PC, and a **USB-A to USB-A cable** from it to the console: the same flat plug at both ends, as below. (A
   cable from the PC to the console's USB-C socket only powers it: the PC sees nothing.)
 - The console's usual power, on its USB-C socket.
 - A small Phillips screwdriver.
 - A USB stick formatted **FAT32**.
+
+<img src="images/usb-a-to-a-cable.jpg" width="450" alt="A USB-A to USB-A cable: the same flat USB plug at both ends">
 
 ## 1. The stick
 
@@ -55,7 +57,7 @@ the command above. It downloads the official emulator package from the Spectrum 
 stick (1.1 GB, so it takes 5 to 10 minutes), and it's then first in nexplay's menu. Running it again never replaces a
 NextZXOS that's already there: what you've saved is inside its card image.
 
-**Games that use the Next's Raspberry Pi** (TK Wong's RainSPI, for one) work too: copy the whole folder into
+**Games that use the Next's Raspberry Pi** (TK Wong's [RainSPI](https://matrixlyn.itch.io/rainspi), for one) work too: copy the whole folder into
 `ZX-Next-Games`. The Pi's program has to be beside the `.nex`, with the same name and no extension, and any MP3 it plays
 in the same folder:
 
@@ -71,12 +73,28 @@ full control of the console, so only use ones you trust.
 ## 2. The console, in FEL mode
 
 1. Switch the console off and unplug everything.
-2. Undo the screws underneath and lift the top (the keyboard) gently: it's attached by ribbon cables. Fold it open
-   without pulling them.
-3. Find the **FEL button**, at the bottom right of the main board.
-4. Plug the USB-A to USB-A cable into the PC, and into the console's USB socket next to HDMI.
-5. Hold the FEL button down, switch the console's power on (plug in its USB-C cable), and keep holding for about 5
-   seconds. The console is now in FEL mode (the screen stays black). Leave both cables in.
+
+2. Turn it over and undo the **five screws**, which are down in the holes the arrows show.
+
+   <img src="images/screws.jpg" width="600" alt="The underside of the console, with arrows to the five screw holes: one at the top, one on each side, and two at the bottom corners">
+
+3. Turn it the right way up, holding the two halves together, and lift the top (the keyboard) gently. It's attached by
+   ribbon cables: fold it back without pulling them.
+
+4. Find the **FEL button**: a tiny push button at the bottom right of the main board (the one with the black heatsink),
+   beside the screw.
+
+   <img src="images/fel-button.jpg" width="600" alt="The open console, with an arrow to the FEL button at the bottom right corner of the main board">
+
+   <img src="images/fel-button-close-up.jpg" width="400" alt="The FEL button close up, just left of the screw in the board's corner">
+
+5. Plug the USB-A to USB-A cable into the PC, and into the console's USB socket **next to the TV (HDMI) socket**. The other
+   three USB sockets don't work for this.
+
+   <img src="images/cable-socket.jpg" width="700" alt="The back of the console, with an arrow to the USB socket on its own, just left of the TV socket">
+
+6. Hold the FEL button down, switch the console's power on (plug in its USB-C cable, at 5V DC), and keep holding for about
+   5 seconds. The console is now in FEL mode (the screen stays black). Leave both cables in.
 
 ## 3. Install
 
@@ -97,8 +115,10 @@ Zadig, and the script carries on. You won't need to do this again.
 **Windows may show two new drives and offer to format them. Click Cancel: never format them.** They're the console's own
 storage, which the rescue system shares with the PC.
 
-When it says *Done*: switch the console off, unplug the PC, put the case back together, plug in the stick and switch
-it on.
+When it says *Done*: switch the console off, unplug the PC and put the case back together. Plug the stick into one of the
+**three USB sockets on the Home button's side**, such as the one below, not the one the cable was in, and switch it on.
+
+<img src="images/stick-socket.jpg" width="700" alt="The back of the console, with an arrow to the third USB socket from the Home button">
 
 ## Taking it off
 
@@ -107,7 +127,7 @@ with the USB shell on, `tools\specfastboot.ps1 -Remove -Reboot` does it over the
 
 ## If something goes wrong
 
-- **Nothing found in FEL mode:** check it's the USB-A to USB-A cable, in the socket next to HDMI, then take the power
+- **Nothing found in FEL mode:** check it's the USB-A to USB-A cable, in the socket next to the TV (HDMI) one, then take the power
   out and start again: hold the button first, then plug the power in.
 - **The boot files don't arrive:** download the kit yourself from PCUAE's THESpectrum downloads page, then run
   `Get-Parts.ps1 -From "the file"`.

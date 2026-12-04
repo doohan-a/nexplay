@@ -37,6 +37,9 @@ build/nexrun trace game.nex "300,k:space,200" > a.txt            # a line a fram
 
 Steps: a number runs that many frames, `s:name` saves a screenshot, `k:key` taps a key, `K:key` holds it, `U:key` lets go.
 
+`tools/crtshot.c` draws a screenshot through the CRT shader, on Linux or WSL: the pictures in these guides were made
+with it.
+
 ## NextZXOS
 
 The core boots NextZXOS from System/Next's emulator package (`sn-emulator-*.zip`: `enNextZX.rom`, `enNxtmmc.rom` and

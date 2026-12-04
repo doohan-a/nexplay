@@ -21,10 +21,45 @@ The CPU runs at the speed a program sets (nextreg 0x07), 3.5 MHz until it does, 
 
 ## The menu
 
-The menu's last line, SHUT DOWN (press it twice), switches the console off. Above it, SCANLINES (off, light, medium,
-strong: a second layer over the picture, darkening the edges of each of the Next's 256 lines, even at any scale) and
-SCALING (fit, whole steps, smooth): left/right or Enter change them, at once, and they're kept in
-`nexplay-settings.txt` beside nexplay.
+![nexplay's menu](images/menu.png)
+
+Up and down pick a game, and Enter or fire plays it. Left and right on a game set its CPU speed (AUTO: what the game asks
+for). The display settings are under the games, and the last line, SHUT DOWN (press it twice), switches the console off.
+
+Home, in a game, pauses it, with the same settings to hand:
+
+![The pause menu over RainSPI](images/pause.png)
+
+## The picture
+
+Left, right or Enter change these at once, in either menu. They're kept in `nexplay-settings.txt` beside nexplay.
+
+| Setting | |
+| --- | --- |
+| SCANLINES | Off, light, medium or strong: the edges of each of the Next's 256 lines darkened, evenly at any size. |
+| SCALING | Fit (as big as the screen allows, sharp), whole steps (every pixel the same size), or smooth. |
+| CRT CURVE | Flat, light or strong: the bulge of an old TV's screen, darker towards the corners. |
+| RF NOISE | Off, light or heavy: an aerial lead's static, wobbling lines and bleeding colours. |
+
+Close up, the same corner of [RainSPI](https://matrixlyn.itch.io/rainspi) (by TK Wong):
+
+![The same close-up with everything off, smooth scaling, medium scanlines and heavy RF noise](images/look-close-up.png)
+
+[Multara](https://multaragames.itch.io/multara) with the strong CRT curve, then with medium scanlines and heavy RF noise
+as well:
+
+| Curve | Curve, scanlines and noise |
+| :---: | :---: |
+| ![Multara with a strong CRT curve](images/look-curve.jpg) | ![Multara with curve, scanlines and noise](images/look-all.jpg) |
+
+## In the pictures
+
+| | |
+| :---: | :---: |
+| ![Multara's title screen](images/multara-title.png) | ![Atic Atac's title screen](images/atic-atac-title.png) |
+| [Multara](https://multaragames.itch.io/multara), by MultaraGames | [Atic Atac Remake](https://9bitcolor.itch.io/atic-atac-next), by 9bitcolor |
+| ![RainSPI's village, with a light CRT curve and scanlines](images/rainspi.jpg) | ![NextZXOS's Browser](images/nextzxos-browser.png) |
+| [RainSPI](https://matrixlyn.itch.io/rainspi), by TK Wong (4bitStudio) | [NextZXOS](https://www.specnext.com/latestdistro/): the Browser |
 
 ## A game's own keys
 
@@ -47,7 +82,7 @@ PC keys by name: `a`-`z`, `0`-`9`, `enter`, `escape`, `backspace`, `tab`, `space
 ## Raspberry Pi programs
 
 Some programs for the KS2 and KS3 Nexts do their work on the Next's Pi Zero, which writes straight into the Next's memory
-over SPI (TK Wong's RainSPI: the Pi works out a storm, the Z80 only copies the changes in). nexplay runs the Pi's own
+over SPI ([RainSPI](https://matrixlyn.itch.io/rainspi), by TK Wong: the Pi works out a storm, the Z80 only copies the changes in). nexplay runs the Pi's own
 program, unchanged, on one of the cores it leaves free: put it beside the `.nex` with the same name and no extension
 (`RainSPI.nex`, `rainspi`: a folder as it's downloaded) and start the `.nex`. It is run with `spiserve`; a `pi =` line in
 the `.keys` file names another program or other arguments. No installing, and none of the `.bas` loaders.

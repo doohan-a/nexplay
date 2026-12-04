@@ -25,6 +25,7 @@ foreach ($f in $need) { if (-not (Test-Path (Join-Path $repo $f))) { throw "miss
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force "$out\stick\nexplay", "$out\fel" | Out-Null
 Copy-Item "$here\Install-TheSpectrum.ps1", "$here\Prepare-Stick.ps1", "$here\Get-Parts.ps1", "$here\Get-NextZXOS.ps1", "$here\README.md", "$repo\LICENSE" $out
+Copy-Item -Recurse "$here\images" $out                                           # (the guide's pictures)
 function Lf([string]$from, [string]$to) { [IO.File]::WriteAllText($to, ([IO.File]::ReadAllText($from) -replace "`r`n", "`n")) }
 Lf "$repo\console\S97nexplay" "$out\S97nexplay"
 Lf "$repo\console\nexplay-start.sh" "$out\stick\nexplay\nexplay-start.sh"
