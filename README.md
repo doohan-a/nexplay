@@ -3,8 +3,7 @@
 ZX Spectrum Next games on **THESpectrum**. Switch the console on and, about 6 seconds after its red light comes
 on, you're in a menu of your Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too.
 
-nexplay is a Next emulator written in C for the console's small processor, with the scripts that put it there. It
-doesn't need PCUAE.
+nexplay is a Next emulator written in C for the console's small processor, with a bunch scripts to install it.
 
 [![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)
 
@@ -46,7 +45,7 @@ file can be taken off again.
    [build it](docs/DEVELOPING.md)).
 2. Follow the **[install guide](install/README.md)**.
 
-You do this at your own risk. The scripts have been used on one THESpectrum, which had had PCUAE on it before.
+You do this at your own risk.
 
 ## More
 
