@@ -61,6 +61,23 @@ as well:
 | ![RainSPI's village, with a light CRT curve and scanlines](images/rainspi.jpg) | ![NextZXOS's Browser](images/nextzxos-browser.png) |
 | [RainSPI](https://matrixlyn.itch.io/rainspi), by 4bitStudio | [NextZXOS](https://www.specnext.com/latestdistro/): the Browser |
 
+## Music players
+
+**[NXModPlayer](https://github.com/em00k/NXModPlayer)** plays Amiga MODs (the player by em00k, its MOD engine by 9bitcolor). It
+comes with NextZXOS, some MODs with it, and has to be started from there: in the Browser, go to `apps`, `audio`,
+`NXModPlayer`, and choose `nxmodplayer.nex`. Started from nexplay's own menu it doesn't work.
+
+![NXModPlayer playing Jarresque](images/nxmodplayer.png)
+
+**[NextSID](https://github.com/em00k/NextSID)** makes SID-like sounds on the Next's AY chips (the engine by 9bitcolor). There
+are two programs, and both start from nexplay's menu. NextSID Interface, by 9bitcolor, has its tunes built in.
+NextSIDplayer, by em00k, plays PT3 files from its `pt3` folder: copy its whole folder to the stick, and plug in a USB mouse
+to choose them.
+
+| NextSID Interface | NextSIDplayer |
+| :---: | :---: |
+| ![NextSID Interface](images/nextsid-interface.png) | ![NextSIDplayer](images/nextsidplayer.png) |
+
 ## A game's own keys
 
 `game.keys` beside `game.nex` (not `.cfg`: some games bring their own), a line a key:

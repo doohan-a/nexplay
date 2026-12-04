@@ -1,6 +1,6 @@
 # nexplay on THESpectrum: installing it
 
-This puts nexplay on a stock THESpectrum so that the console boots straight into it, in about 4.5 seconds. Two things
+This puts nexplay on a stock THESpectrum so that the console boots straight into it, in about 6 seconds. Two things
 are needed:
 
 1. **One small file on the console**, `/etc/init.d/S97nexplay`, its boot script. It's added once, over the console's

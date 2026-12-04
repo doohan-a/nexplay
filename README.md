@@ -1,10 +1,16 @@
 # nexplay
 
-ZX Spectrum Next games on **THESpectrum**. Switch the console on and, about 4.5 seconds later, you're in a menu of your
-Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too.
+ZX Spectrum Next games on **THESpectrum**. Switch the console on and, about 6 seconds after its red light comes
+on, you're in a menu of your Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too.
 
 nexplay is a Next emulator written in C for the console's small processor, with the scripts that put it there. It
 doesn't need PCUAE.
+
+[![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](docs/video/boot-and-play.mp4)
+
+**[Watch the video](docs/video/boot-and-play.mp4)** (2 minutes, with sound): switching the console on,
+[Atic Atac](https://9bitcolor.itch.io/atic-atac-next), changing the picture while it's paused, and
+[Fluid](https://shrek128.itch.io/fluid-zx-spectrum-next).
 
 | | |
 | :---: | :---: |
@@ -14,8 +20,10 @@ doesn't need PCUAE.
 | [Multara](https://multaragames.itch.io/multara), by MultaraGames | [Atic Atac Remake](https://9bitcolor.itch.io/atic-atac-next), by 9bitcolor |
 | ![NextZXOS's menu](docs/images/nextzxos.png) | ![Multara with scanlines, the CRT curve and RF noise](docs/images/look-all.jpg) |
 | [NextZXOS](https://www.specnext.com/latestdistro/) | Multara with scanlines, CRT curve and RF noise on |
+| ![NXModPlayer playing an Amiga MOD: its pattern, level meters and scopes](docs/images/nxmodplayer.png) | ![NextSID Interface playing a tune: waveforms over a blue portrait](docs/images/nextsid-interface.png) |
+| [NXModPlayer](https://github.com/em00k/NXModPlayer), by em00k and 9bitcolor | [NextSID Interface](https://github.com/em00k/NextSID), by 9bitcolor and em00k |
 
-The games aren't part of nexplay: they're their authors' own, at the links. There's more on
+The games and music players aren't part of nexplay: they're their authors' own, at the links. There's more on
 [how the picture can look](docs/PLAYING.md#the-picture).
 
 ## What it does
