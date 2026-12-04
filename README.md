@@ -6,9 +6,9 @@ on, you're in a menu of your Next games (`.nex` files). It can run **NextZXOS**,
 nexplay is a Next emulator written in C for the console's small processor, with the scripts that put it there. It
 doesn't need PCUAE.
 
-[![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](docs/video/boot-and-play.mp4)
+[![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)
 
-**[Watch the video](docs/video/boot-and-play.mp4)** (2 minutes, with sound): switching the console on,
+**[Download the video](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)** (2 minutes, with sound, 9 MB): switching the console on,
 [Atic Atac](https://9bitcolor.itch.io/atic-atac-next), changing the picture while it's paused, and
 [Fluid](https://shrek128.itch.io/fluid-zx-spectrum-next).
 
