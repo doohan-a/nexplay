@@ -30,6 +30,7 @@ The games and music players aren't part of nexplay: they're their authors' own, 
 It's an emulator still being worked on: not every Next program runs but alot do already!
 
 This video was recorded at 30fps on a phone and then cut and compressed to fit github, gameplay is much smoother in reality, but it shows boot up time pretty well.
+
 [![nexplay on THESpectrum: switched on, then Atic Atac and Fluid on the TV](docs/video/preview.webp)](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)
 
 **[Download the video](https://github.com/doohan-a/nexplay/raw/main/docs/video/boot-and-play.mp4)** (2 minutes, with sound, 9 MB): switching the console on,
