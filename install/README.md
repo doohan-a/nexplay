@@ -57,19 +57,6 @@ the command above. It downloads the official emulator package from the Spectrum 
 stick (1.1 GB, so it takes 5 to 10 minutes), and it's then first in nexplay's menu. Running it again never replaces a
 NextZXOS that's already there: what you've saved is inside its card image.
 
-**Games that use the Next's Raspberry Pi** (4bitStudio's [RainSPI](https://matrixlyn.itch.io/rainspi), for one) work too: copy the whole folder into
-`ZX-Next-Games`. The Pi's program has to be beside the `.nex`, with the same name and no extension, and any MP3 it plays
-in the same folder:
-
-```
-ZX-Next-Games\RainSPI\RainSPI.nex
-ZX-Next-Games\RainSPI\rainspi
-ZX-Next-Games\RainSPI\SP_OpeningSound.mp3
-```
-
-There's nothing to install for them: leave out the `.bas` installers, which are for a real Next. A Pi program runs with
-full control of the console, so only use ones you trust.
-
 ## 2. The console, in FEL mode
 
 1. Switch the console off and unplug everything.
