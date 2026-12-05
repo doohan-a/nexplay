@@ -1,4 +1,4 @@
-# nexplay
+<h1><img src="docs/images/logo.svg" width="465" alt="nexplay: Spectrum Next games"></h1>
 
 ZX Spectrum Next games and software running on Retro Games **The Spectrum**. Switch the console on and, about 6 seconds after its red light comes
 on, you're in a menu of your Next games (`.nex` files). It can run **NextZXOS**, the Next's own system, too. Generally we see about 48-50 fps for most games and software that I've tried.
