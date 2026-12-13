@@ -118,12 +118,14 @@ be one built for a PC (x86-64 Linux), not the Pi's own. Its log is `nextpi-log.t
 
 ## On a Linux PC or board
 
-nexplay isn't tied to THESpectrum: it's an SDL2 program, so it runs on Debian, Ubuntu, Raspberry Pi OS and the like.
-Take the build for the machine's processor: `build/x86_64/nexplay` for a PC, `build/arm64/nexplay` for a 64-bit ARM
-board, `build/arm/nexplay` for a 32-bit one. It needs SDL2 (Debian: `sudo apt install libsdl2-2.0-0`), and for the CRT
-look, OpenGL ES 2 (`libgles2`; without it the picture is drawn plainly). Then:
+nexplay isn't tied to THESpectrum: it's an SDL2 program, so it runs on Debian, Ubuntu, Raspberry Pi OS and the like
+(glibc 2.28 or later). From [Releases](https://github.com/doohan-a/nexplay/releases), take the package for the machine's
+processor: `nexplay-linux-x86_64.tar.gz` for a PC, `-arm64` for a 64-bit ARM board, `-armhf` for a 32-bit one (a
+Raspberry Pi 2 or later). Each has its own SDL2, used when the system has none. For the CRT look it needs OpenGL ES 2
+(Debian: `sudo apt install libgles2`); without it the picture is drawn plainly. Then:
 
 ```
+tar xzf nexplay-linux-x86_64.tar.gz && cd nexplay
 ./nexplay --window ~/games/vortex.nex
 ./nexplay ~/games
 ```

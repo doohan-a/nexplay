@@ -41,6 +41,10 @@ file can be taken off again.
 
 You do this at your own risk.
 
+On a **Linux PC or board** (Debian, Ubuntu, Raspberry Pi OS...), there's nothing to install: unpack
+`nexplay-linux-x86_64.tar.gz` (or `-arm64`, `-armhf`) from Releases and run `./nexplay --window game.nex`. See
+[Playing](docs/PLAYING.md#on-a-linux-pc-or-board).
+
 ## More
 
 - [Playing](docs/PLAYING.md): keys, joysticks, a game's own settings, Raspberry Pi programs.

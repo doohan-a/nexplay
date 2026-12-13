@@ -29,6 +29,9 @@ Git Bash. It gives `build/arm/nexplay` and `build/arm/nexrun` (32-bit ARM Linux,
 The package for other people, `build/nexplay-thespectrum.zip`, is made by `install/Make-Package.ps1`: see the end of
 [install/README.md](../install/README.md).
 
+The Linux packages, `build/nexplay-linux-*.tar.gz`, are made by `tools/make-linux-packages.sh` (on Linux or in WSL), with
+an SDL2 for each processor that `tools/build-sdl2.py` cross-builds with Zig: the tops of both say what they need.
+
 ## Test without a window
 
 ```

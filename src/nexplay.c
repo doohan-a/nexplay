@@ -138,7 +138,11 @@ static int loadSDL(void) {
   const char *names[] = { "libSDL2-2.0.so.0", "libSDL2-2.0.so", "libSDL2.so", NULL };
   void *lib = NULL;
   for (int i = 0; names[i] && !lib; i++) lib = dlopen(names[i], RTLD_NOW);
-  if (!lib) { fprintf(stderr, "nexplay: no SDL2 here (%s)\n", dlerror()); logm("no SDL2: %s", dlerror()); return -1; }
+  if (!lib) {                                      // (none in the system: the one beside nexplay, from its Linux zip)
+    char p[1100]; ssize_t k = readlink("/proc/self/exe", p, sizeof p - 40);
+    if (k > 0) { p[k] = 0; char *sl = strrchr(p, '/'); if (sl) { strcpy(sl + 1, "libSDL2-2.0.so.0"); lib = dlopen(p, RTLD_NOW); } }
+  }
+  if (!lib) { const char *e = dlerror(); fprintf(stderr, "nexplay: no SDL2 here (%s)\n", e); logm("no SDL2: %s", e); return -1; }
 #define X(ret, name, args) \
   name = (ret (*) args)dlsym(lib, #name); \
   if (!name) { fprintf(stderr, "nexplay: SDL2 has no %s\n", #name); logm("SDL2 has no %s", #name); return -1; }
