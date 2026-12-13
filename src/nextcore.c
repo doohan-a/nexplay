@@ -2,6 +2,7 @@
 // first ported from, line for line; where it does something particular (a quirk kept on purpose), the comment says so.
 #define _FILE_OFFSET_BITS 64                 // (an SD card's image past 2 GB, on 32-bit ARM too)
 #include "nextcore.h"
+#include "vfat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1344,11 +1345,17 @@ static int64_t sdSize;                     // the image's size (NextZXOS's card:
 static int sdWritable;                     // writes go to the file (nx_boot_os with writes on), else they're dropped
 static int sdWState, sdWMulti, sdWN; static long sdWBlock; static uint8_t sdWBuf[514];   // a write: token, data, CRC
 static void sdSeek(long blk) { fseeko(sdFile, (off_t)blk * 512, SEEK_SET); }
+// two cards, as the Next has: card 0 the image (E7's bit 0 low), card 1 a folder made into a card (bit 1: vfat.c)
+static int sdCard;
+static void sdGet(long blk, uint8_t *buf) {
+  memset(buf, 0, 512);
+  if (sdCard) { if (blk >= 0) vfat_read((uint32_t)blk, buf); }
+  else if (sdFile && blk >= 0) { sdSeek(blk); size_t got = fread(buf, 1, 512, sdFile); (void)got; }
+}
 static int sdStrm;                         // the stream is DISK_STRMSTART's: blocks as data, 2 CRC bytes, the next token
 static void sdPush(uint8_t v) { if (sdOutN < (int)sizeof sdOut) sdOut[sdOutN++] = v; }
 static void sdBlock(long blk) {            // a data packet: the token, 512 bytes from the file, the CRC
-  uint8_t buf[512]; memset(buf, 0, sizeof buf);
-  if (sdFile && blk >= 0) { sdSeek(blk); size_t got = fread(buf, 1, 512, sdFile); (void)got; }
+  uint8_t buf[512]; sdGet(blk, buf);
   sdPush(0xFF); sdPush(0xFE);
   for (int i = 0; i < 512; i++) sdPush(buf[i]);
   sdPush(0xFF); sdPush(0xFF);
@@ -1356,7 +1363,7 @@ static void sdBlock(long blk) {            // a data packet: the token, 512 byte
 static void sdCommand(void) {
   int cmd = sdCmd[0] & 0x3F; long arg = ((long)sdCmd[1] << 24) | (sdCmd[2] << 16) | (sdCmd[3] << 8) | sdCmd[4];
   static int nLogged, all = -1; if (all < 0) all = getenv("NEXRUN_SDLOG") != NULL;   // (NEXRUN_SDLOG: every command)
-  if (dbg && (all || nLogged < 300)) { nLogged++; DBG("SD card: CMD%d (%08lX)%s", cmd, arg, !all && nLogged == 300 ? " (no more of these logged)" : ""); }
+  if (dbg && (all || nLogged < 300)) { nLogged++; DBG("SD card %d: CMD%d (%08lX)%s", sdCard, cmd, arg, !all && nLogged == 300 ? " (no more of these logged)" : ""); }
   sdOutN = sdOutI = 0;
   sdPush(0xFF);                            // (a byte's wait before the answer)
   switch (cmd) {
@@ -1366,7 +1373,8 @@ static void sdCommand(void) {
     case 41: sdPush(0x00); break;                                            // (ACMD41) ready
     case 58: sdPush(0x00); sdPush(0xC0); sdPush(0xFF); sdPush(0x80); sdPush(0x00); break;   // OCR: SDHC
     case 9: {                                                                // CSD (version 2: the size in 512K units)
-      long cs = sdSize >= 524288 ? (long)(sdSize / 524288) - 1 : 0;
+      int64_t sz = sdCard ? (int64_t)vfat_size() : sdSize;
+      long cs = sz >= 524288 ? (long)(sz / 524288) - 1 : 0;
       uint8_t csd[16] = { 0x40, 0x0E, 0x00, 0x32, 0x5B, 0x59, 0x00, (cs >> 16) & 0x3F, (cs >> 8) & 0xFF, cs & 0xFF, 0x7F, 0x80, 0x0A, 0x40, 0x00, 0x01 };
       sdPush(0x00); sdPush(0xFF); sdPush(0xFE); for (int i = 0; i < 16; i++) sdPush(csd[i]); sdPush(0xFF); sdPush(0xFF); break;
     }
@@ -1385,8 +1393,7 @@ static uint8_t sdRead(void) {
   if (sdOutI >= sdOutN && sdStreamBlock >= 0) {
     sdOutN = sdOutI = 0;
     if (sdStrm) {                          // (DISK_STRMSTART: 512 bytes, CRC, and straight on to the next block's token)
-      uint8_t buf[512]; memset(buf, 0, sizeof buf);
-      if (sdFile) { sdSeek(sdStreamBlock); size_t got = fread(buf, 1, 512, sdFile); (void)got; }
+      uint8_t buf[512]; sdGet(sdStreamBlock, buf);
       for (int i = 0; i < 512; i++) sdPush(buf[i]);
       sdPush(0x00); sdPush(0x00); sdPush(0xFE);
       sdStreamBlock++;
@@ -1404,8 +1411,9 @@ static void sdWrite(uint8_t v) {
   if (sdWState == 2) {                     // 512 bytes and 2 of CRC; then "accepted", and not busy
     sdWBuf[sdWN++] = v;
     if (sdWN == 514) {
-      if (sdFile && sdWritable) { sdSeek(sdWBlock); fwrite(sdWBuf, 1, 512, sdFile); fflush(sdFile); }
-      if (dbg) { static int nw; if (nw++ < 50) DBG("SD card: block %ld written%s", sdWBlock, sdWritable ? "" : " (dropped: read-only)"); }
+      if (sdCard) vfat_write((uint32_t)sdWBlock, sdWBuf);
+      else if (sdFile && sdWritable) { sdSeek(sdWBlock); fwrite(sdWBuf, 1, 512, sdFile); fflush(sdFile); }
+      if (dbg) { static int nw; if (nw++ < 50) DBG("SD card %d: block %ld written%s", sdCard, sdWBlock, sdCard ? " (in memory)" : sdWritable ? "" : " (dropped: read-only)"); }
       sdWBlock++; sdWState = sdWMulti ? 1 : 0;
       sdOutN = sdOutI = 0; sdPush(0xE5); sdPush(0xFF);
     }
@@ -1416,8 +1424,9 @@ static void sdWrite(uint8_t v) {
   if (sdCmdN == 6) { sdCmdN = 0; sdCommand(); }
 }
 static void sdSelect(uint8_t v) {
-  int was = sdSel; sdSel = !(v & 1);
-  if (was != sdSel) { sdCmdN = 0; if (!sdSel) { sdOutN = sdOutI = 0; sdWState = 0; } }
+  int was = sdSel, wasCard = sdCard;
+  sdSel = !(v & 1) || (!(v & 2) && vfat_is_open()); sdCard = (v & 1) && sdSel;   // (no card 1: nothing answers)
+  if (was != sdSel || wasCard != sdCard) { sdCmdN = 0; if (!sdSel) { sdOutN = sdOutI = 0; sdWState = 0; } }
 }
 // DISK_FILEMAP: A the handle, IX the buffer, DE the most entries (each a 4-byte address and a 2-byte block count)
 static void diskFilemap(int *ok, int *outA) {
@@ -1629,7 +1638,7 @@ int nx_load(const uint8_t *nex, size_t len, const char *savedir) {
   for (int i = 0; i < 8; i++) dirClose(i); cwd[0] = 0;
   snprintf(saveDir, sizeof saveDir, "%s", savedir ? savedir : "");
   gameDir[0] = 0;
-  if (sdFile) { fclose(sdFile); sdFile = NULL; } sdSel = sdCmdN = sdOutN = sdOutI = 0; sdStreamBlock = -1; sdStrm = 0;
+  if (sdFile) { fclose(sdFile); sdFile = NULL; } vfat_close(); sdCard = 0; sdSel = sdCmdN = sdOutN = sdOutI = 0; sdStreamBlock = -1; sdStrm = 0;
   a = f = 0xFF; b = c = d = e = h = l = 0; a_ = f_ = b_ = c_ = d_ = e_ = h_ = l_ = 0;
   ix = iy = sp = 0xFFFF; pc = ir = iff1 = iff2 = im = halted = eiwait = 0; rr = 0; t = 0; irqWant = 0;
   memset(ctc, 0, sizeof ctc); ctcPend = ctcStatus = 0; ctcNextT = INT64_MAX; irqInService = 0;
@@ -1680,13 +1689,17 @@ int nx_load_rom(const char *path) {         // enNextZX.rom (64K: four ROMs) or 
 // card's image), without the FPGA's own boot firmware: the machine as that firmware leaves it, ROM 0 in, from 0x0000.
 // DivMMC's ROM is enNxtmmc.rom, its automap the hardware's (nextregs 0xB8-0xBB as they reset, on through 0x0A bit 4),
 // and the card the image (written to when writable; else writes are dropped and NextZXOS sees them done)
-int nx_boot_os(const char *mmcRom, const char *image, int writable) {
+int nx_boot_os(const char *mmcRom, const char *image, int writable, const char *folder) {
   if (!romHave) return -1;
   static uint8_t hdr[512]; memset(hdr, 0, sizeof hdr); memcpy(hdr, "Next", 4); hdr[12] = 0xFF; hdr[13] = 0xFF;   // (SP, PC 0)
   nx_load(hdr, sizeof hdr, NULL);
   FILE *fp = fopen(mmcRom, "rb"); if (!fp) return -2;
   size_t n = fread(divRom, 1, sizeof divRom, fp); fclose(fp); if (n != sizeof divRom) return -2;
   sdFile = fopen(image, writable ? "r+b" : "rb"); if (!sdFile) return -3;
+  if (folder && folder[0]) {
+    int r = vfat_open(folder); vfat_set_writeback(writable);
+    if (dbg) DBG("NextZXOS: the second card is %s (%s: %d files and folders, %llu MB)", folder, r ? "can't be read" : writable ? "new and changed files written back to it" : "changes kept in memory", vfat_files(), (unsigned long long)(vfat_size() >> 20));
+  }
   fseeko(sdFile, 0, SEEK_END); sdSize = ftello(sdFile); sdWritable = writable;
   osMode = 1;
   p7FFD = p1FFD = pDFFD = 0; romSelect();
@@ -2201,6 +2214,7 @@ void nx_frame(void) {
   if (sprTiming && (patN || atrN)) fprintf(stderr, "[frame %d] patterns: %d bytes from %04X%s, lines %d-%d; attributes: %d bytes, lines %d-%d\n", dbgFrame, patN, patStart, patVia ? " by DMA" : "", patL0, patL1, atrN, atrL0, atrL1);
   patL0 = atrL0 = -1; patN = atrN = 0;
   mouseFrame();
+  if (osMode) vfat_tick();                 // (NextZXOS's second card: written back once it's quiet)
   while (ayDone < ayN) ayApply(ayDone++);
   ayN = ayDone = 0;
   dacAtStart = dacLevel; dacN = 0; frameT0 = t;   // (the DACs: what this frame sets them to, for nx_sound after it)

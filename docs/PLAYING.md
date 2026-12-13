@@ -115,3 +115,18 @@ program built for that PC.
 On Windows, `nexwin.exe` does the same through WSL (`nextpi-wsl.c`): the Pi's program runs there, under `nextpi-wsl`
 (`build.sh` puts it beside `nexwin.exe`), and the picture, sound and keys stay nexwin's. The program beside the `.nex` must
 be one built for a PC (x86-64 Linux), not the Pi's own. Its log is `nextpi-log.txt`, beside `nexwin.exe`.
+
+## On a Linux PC or board
+
+nexplay isn't tied to THESpectrum: it's an SDL2 program, so it runs on Debian, Ubuntu, Raspberry Pi OS and the like.
+Take the build for the machine's processor: `build/x86_64/nexplay` for a PC, `build/arm64/nexplay` for a 64-bit ARM
+board, `build/arm/nexplay` for a 32-bit one. It needs SDL2 (Debian: `sudo apt install libsdl2-2.0-0`), and for the CRT
+look, OpenGL ES 2 (`libgles2`; without it the picture is drawn plainly). Then:
+
+```
+./nexplay --window ~/games/vortex.nex
+./nexplay ~/games
+```
+
+Esc, Home or F5 leaves a game (and the menu). The menu's shut-down item really switches the machine off, as on the console. A Pi program
+beside a game must be built for the same processor as the nexplay that runs it.

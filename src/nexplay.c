@@ -707,6 +707,13 @@ static void piStart(const char *nexPath) {
   } else if (!pi_find(nexPath, prog, sizeof prog)) return;
   pi_start(prog, args, piLog);
 }
+static char gamesRoot[1100];                  // the menu's folder: NextZXOS's second card
+// NextZXOS's second card: the games folder (the menu's, or the one above the image's own: ZX-Next-Games/NextZXOS/)
+static void osFolder(const char *img, char *out, size_t n) {
+  if (gamesRoot[0]) { snprintf(out, n, "%s", gamesRoot); return; }
+  snprintf(out, n, "%s", img);
+  for (int i = 0; i < 2; i++) { char *sl = strrchr(out, '/'); if (sl) *sl = 0; else { snprintf(out, n, i ? "." : ".."); return; } }
+}
 static int play(const char *nexPath) {
   char saves[1100];
   if (savesOpt[0]) snprintf(saves, sizeof saves, "%s", savesOpt);
@@ -716,7 +723,9 @@ static int play(const char *nexPath) {
   if (isImg(nexPath)) {                       // NextZXOS, its card the image (written to, as a real card)
     char rom[1100], mmc[1100];
     if (!osRoms(nexPath, rom, mmc, sizeof rom) || nx_load_rom(rom)) { logm("%s: no enNextZX.rom and enNxtmmc.rom beside it", nexPath); return 1; }
-    int r = nx_boot_os(mmc, nexPath, 1);
+    char folder[1100]; osFolder(nexPath, folder, sizeof folder);
+    int r = nx_boot_os(mmc, nexPath, 1, folder);
+    logm("NextZXOS: its second card is %s", folder);
     if (r) { logm("NextZXOS didn't start (%d) from %s", r, nexPath); return 1; }
   } else {
   { // the ROM: $NEXT_ROM, 48.rom beside nexplay, or beside the game
@@ -1098,7 +1107,7 @@ int main(int argc, char **argv) {
   }
 
   struct stat st;
-  if (!stat(target, &st) && S_ISDIR(st.st_mode)) menu(target); else play(target);
+  if (!stat(target, &st) && S_ISDIR(st.st_mode)) { snprintf(gamesRoot, sizeof gamesRoot, "%s", target); menu(target); } else play(target);
   logm(wantRestart ? "restarting (a new build, perhaps)" : "bye");
   SDL_Quit();
   return wantRestart ? 42 : 0;               // (42: nexplay-start.sh starts it again)

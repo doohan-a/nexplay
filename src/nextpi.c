@@ -62,8 +62,27 @@ typedef struct user_regs_struct regs_t;
 #define R_RET(r) ((r).rax)
 #define R_SP(r) ((r).rsp)
 #define ELF_MACH 62
+#elif defined __aarch64__
+typedef struct user_regs_struct regs_t;               // (x8 still holds the call's number when it comes back)
+#define R_NR(r) ((r).regs[8])
+#define R_A0(r) ((r).regs[0])
+#define R_A1(r) ((r).regs[1])
+#define R_A2(r) ((r).regs[2])
+#define R_RET(r) ((r).regs[0])
+#define R_SP(r) ((r).sp)
+#define ELF_MACH 183
 #else
 #error "nextpi: this processor's system call registers"
+#endif
+#ifndef NT_PRSTATUS
+#define NT_PRSTATUS 1
+#endif
+#if defined __aarch64__                                  // (arm64 has no PTRACE_GETREGS: the register-set calls)
+static int getRegs(pid_t tid, regs_t *r) { struct iovec v = { r, sizeof *r }; return ptrace(PTRACE_GETREGSET, tid, (void *)NT_PRSTATUS, &v) ? -1 : 0; }
+static void setRegs(pid_t tid, regs_t *r) { struct iovec v = { r, sizeof *r }; ptrace(PTRACE_SETREGSET, tid, (void *)NT_PRSTATUS, &v); }
+#else                                                   // (as ever: THESpectrum's 3.4 kernel on ARM)
+static int getRegs(pid_t tid, regs_t *r) { return ptrace(PTRACE_GETREGS, tid, 0, r) ? -1 : 0; }
+static void setRegs(pid_t tid, regs_t *r) { ptrace(PTRACE_SETREGS, tid, 0, r); }
 #endif
 
 static void (*say_)(const char *);
@@ -116,7 +135,7 @@ static thr_t *thrOf(pid_t tid, int make) {
   return NULL;
 }
 static void sysEnter(thr_t *t) {
-  regs_t r; if (ptrace(PTRACE_GETREGS, t->tid, 0, &r)) return;
+  regs_t r; if (getRegs(t->tid, &r)) return;
   long nr = (long)R_NR(r); int arg = nr == SYS_openat ? 1 : 0;
 #ifdef SYS_open
   if (nr != SYS_openat && nr != SYS_open) return;
@@ -132,23 +151,23 @@ static void sysEnter(thr_t *t) {
   if (!poke(at, to, strlen(to) + 1)) return;
   t->saved = pa; t->path = 1 + arg;
   if (arg) R_A1(r) = at; else R_A0(r) = at;
-  ptrace(PTRACE_SETREGS, t->tid, 0, &r);
+  setRegs(t->tid, &r);
 }
 static void sysExit(thr_t *t) {
-  regs_t r; if (ptrace(PTRACE_GETREGS, t->tid, 0, &r)) return;
+  regs_t r; if (getRegs(t->tid, &r)) return;
   if (t->path) {                                     // (the register as it was: the program may still use it)
     if (t->path == 2) R_A1(r) = t->saved;
 #if defined __x86_64__
     else R_A0(r) = t->saved;                         // (on ARM the result is in it)
 #endif
-    t->path = 0; ptrace(PTRACE_SETREGS, t->tid, 0, &r); return;
+    t->path = 0; setRegs(t->tid, &r); return;
   }
   if ((long)R_NR(r) != SYS_ioctl) return;
   unsigned cmd = (unsigned)R_A1(r);
   if (((cmd >> 8) & 0xFF) != 'k') return;            // (SPI's ioctls, which /dev/null refused)
   long v = 0;
   if ((cmd & 0xFF) == 0) v = spiMessage(cmd, (uintptr_t)R_A2(r));
-  R_RET(r) = v; ptrace(PTRACE_SETREGS, t->tid, 0, &r);   // (its mode, bits and speed: fine)
+  R_RET(r) = v; setRegs(t->tid, &r);   // (its mode, bits and speed: fine)
 }
 
 // ---------- running it ----------

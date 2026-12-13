@@ -8,6 +8,7 @@
 // taps a key (held 6 frames, then 6 more), "K:key" holds it, "U:key" lets it go.
 #include "nextcore.h"
 #include "nextpi.h"
+#include "vfat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -151,10 +152,11 @@ int main(int argc, char **argv) {
   // (trace: from memory, as the original does; the rest: from the file, with the game's own files beside it)
   // (NEXRUN_FILE=1: trace from the file too, for a game that needs its files or NextZXOS)
   // boot: NextZXOS from its ROMs (NEXRUN_ROM=enNextZX.rom), "nexrun boot enNxtmmc.rom card.img out_dir steps";
-  // NEXRUN_SDWRITE=1 writes to the image (else NextZXOS's writes are dropped)
+  // NEXRUN_SDWRITE=1 writes to the image (else NextZXOS's writes are dropped); NEXRUN_SD2=folder: the second card (NEXRUN_SD2WRITE=1: written back to)
   if (!strcmp(argv[1], "boot")) {
     if (argc < 6) return 1;
-    int r = nx_boot_os(argv[2], argv[3], getenv("NEXRUN_SDWRITE") != NULL);
+    int r = nx_boot_os(argv[2], argv[3], getenv("NEXRUN_SDWRITE") != NULL, getenv("NEXRUN_SD2"));
+    if (getenv("NEXRUN_SD2WRITE")) vfat_set_writeback(1);
     if (r) { fprintf(stderr, "nexrun: NextZXOS didn't start (%d: %s)\n", r, r == -1 ? "NEXRUN_ROM=enNextZX.rom first" : r == -2 ? "the DivMMC ROM" : "the card's image"); return 1; }
     snprintf(outDir, sizeof outDir, "%s", argv[4]); steps(argv[5]); return 0;
   }

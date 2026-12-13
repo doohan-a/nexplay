@@ -20,7 +20,10 @@ int nx_load(const uint8_t *nex, size_t len, const char *savedir);
 // the same from a file, for real games: their files are the real ones, from the .nex's folder (./DATA/X.BIN), and
 // a .nex that asks to be kept open (to stream its data, as Atic Atac's 111 MB) is
 int nx_load_file(const char *path, const char *savedir);
-int nx_boot_os(const char *mmcRom, const char *image, int writable);   // NextZXOS (after nx_load_rom of enNextZX.rom): 0 if started
+// NextZXOS (after nx_load_rom of enNextZX.rom): 0 if started. writable: NextZXOS's writes go to the image (else they're
+// dropped). folder (or NULL): a folder as its second SD card; what NextZXOS writes to it is kept in memory, and if
+// writable, new and changed files are written to the folder too (vfat.c)
+int nx_boot_os(const char *mmcRom, const char *image, int writable, const char *folder);
 int nx_load_rom(const char *path);                   // the ROMs (enNextZX.rom, or a 48K ROM), before nx_load: 0 if read
 void nx_frame(void);                                 // one frame: 312 lines, the frame interrupt on line 248
 const uint32_t *nx_render(void);                     // the picture as the frame left it

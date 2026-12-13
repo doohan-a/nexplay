@@ -23,6 +23,7 @@ ZIG=/path/to/zig sh build.sh
 
 (`ZIG` isn't needed if `zig` is on the PATH; `specdeploy.ps1` builds too, and goes by the same.) On Windows, run it in
 Git Bash. It gives `build/arm/nexplay` and `build/arm/nexrun` (32-bit ARM Linux, hard float, glibc 2.28 or later),
+`build/x86_64/nexplay` and `build/arm64/nexplay` (64-bit Linux, glibc 2.28 or later: a Debian PC or board),
 `build/nexrun` for this machine, and on Windows `build/nexwin.exe`.
 
 The package for other people, `build/nexplay-thespectrum.zip`, is made by `install/Make-Package.ps1`: see the end of
@@ -54,7 +55,14 @@ original. Esc (or Home) goes back to nexplay's menu, as from a game.
 NEXRUN_ROM=enNextZX.rom build/nexrun boot enNxtmmc.rom cspect-next-1gb.img out_dir "200,k:space,150,s:menu"
 ```
 
-The card's image is read-only unless `NEXRUN_SDWRITE=1` (then NextZXOS writes to it). What this needed: DivMMC's
+The card's image is read-only unless `NEXRUN_SDWRITE=1` (then NextZXOS writes to it). `NEXRUN_SD2=folder` makes a
+folder the Next's second SD card, as the players do with the games folder (the menu's folder, or the one above the
+image's: `ZX-Next-Games/NextZXOS/x.img` gives `ZX-Next-Games`). NextZXOS sees it as drive `D:`. `src/vfat.c` builds the card as
+NextZXOS reads it. Its MBR, boot sector, FAT and folders (with long names) come from the folder's tree, and a file's
+blocks are read from the file. It uses 32K clusters with the free ones first. NextZXOS's writes go to memory first. When the card has been quiet for
+2 seconds, and when it's closed, the card's folders and FAT are read back as NextZXOS left them, and new or changed
+files (and new folders) are written to the folder. Nothing there is ever deleted. nexrun does this only with
+`NEXRUN_SD2WRITE=1`. What this needed: DivMMC's
 automap as the hardware has it (nextregs 0xB8-0xBB, the ROM 3-only entry points, the off area), nextreg 0x8E's ROM
 bits, the alternate ROM (0x8C), any 128K paging putting the ROM back in slots 0-1, the palette and clip windows read
 back, and the card's writes and its CSD.

@@ -64,7 +64,10 @@ comes with its own folder can keep it). Add `-UsbShell` for a root shell over US
 **NextZXOS**, the Spectrum Next's own system (its menu, the file browser and NextBASIC), is optional: add `-NextZXOS` to
 the command above. It downloads the official emulator package from the Spectrum Next's site (69 MB) and puts it on the
 stick (1.1 GB, so it takes 5 to 10 minutes), and it's then first in nexplay's menu. Running it again never replaces a
-NextZXOS that's already there: what you've saved is inside its card image.
+NextZXOS that's already there: what you've saved is inside its card image. Inside NextZXOS, the stick's
+`ZX-Next-Games` folder is drive `D:`, so you can open your games from the Browser too. What you save on `D:` goes into
+that folder on the stick a couple of seconds after NextZXOS has finished writing, but a file you delete or rename there stays
+on the stick under its old name.
 
 ## 2. The console, in FEL mode
 

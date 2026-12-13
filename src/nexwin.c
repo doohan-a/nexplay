@@ -141,7 +141,10 @@ static int loadGame(void) {
     char rom[MAX_PATH + 16], mmc[MAX_PATH + 16];
     int dl = sl ? (int)(sl - saves + 1) : 0;   // (the folder: as far as the saves' slash)
     snprintf(rom, sizeof rom, "%.*senNextZX.rom", dl, gamePath); snprintf(mmc, sizeof mmc, "%.*senNxtmmc.rom", dl, gamePath);
-    if (nx_load_rom(rom) || nx_boot_os(mmc, gamePath, 1)) { MessageBoxA(win, gamePath, "nexwin: NextZXOS needs enNextZX.rom and enNxtmmc.rom beside the card image", MB_ICONERROR); return 0; }
+    char folder[MAX_PATH + 16]; snprintf(folder, sizeof folder, "%.*s", dl ? dl - 1 : 0, gamePath);   // (the second card: the folder
+    char *up = strrchr(folder, '\\'), *up2 = strrchr(folder, '/'); if (up2 > up) up = up2;          //  above the image's, the games)
+    if (up) *up = 0; else snprintf(folder, sizeof folder, "..");
+    if (nx_load_rom(rom) || nx_boot_os(mmc, gamePath, 1, folder)) { MessageBoxA(win, gamePath, "nexwin: NextZXOS needs enNextZX.rom and enNxtmmc.rom beside the card image", MB_ICONERROR); return 0; }
     speedFromKeys(); nx_set_speed(speedSet); speedTitle();
     return 1;
   }
