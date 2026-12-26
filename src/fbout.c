@@ -106,6 +106,8 @@ int egl_open(fbout_log log) {
   return 0;
 #undef FAIL
 }
+int  egl_take(void) { return eglMakeCurrent(dpy, surf, surf, ctx) ? 0 : -1; }
+void egl_give(void) { eglMakeCurrent(dpy, NULL, NULL, NULL); }
 void egl_swap(void) {
   if (!eglSwapBuffers(dpy, surf) && !swapBad) { swapBad = 1; eglLog("EGL: eglSwapBuffers failed (0x%x)", eglGetError()); }
 }

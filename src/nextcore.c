@@ -78,6 +78,7 @@ static int ayChipN;
 typedef struct file_s { char name[65]; uint8_t *data; size_t len; struct file_s *next; } file_t;
 static file_t *files;
 static char saveDir[512];
+volatile unsigned nx_wrote;                  // (files written or removed for the game so far: see nextcore.h)
 typedef struct { int used, hd; char name[65]; uint8_t *data; size_t len, cap, pos; int w; FILE *fp; char path[700]; } open_t;   // (fp, path: a file read from disk)
 #define MAX_OPEN 32
 static open_t openf[MAX_OPEN];
@@ -1226,13 +1227,13 @@ static void file_set(const char *name, const uint8_t *data, size_t len) {
   free(p->data); p->data = malloc(len ? len : 1); memcpy(p->data, data, len); p->len = len;
   if (saveDir[0]) {
     char path[600]; file_path(path, sizeof path, name);
-    FILE *fp = fopen(path, "wb"); if (fp) { fwrite(data, 1, len, fp); fclose(fp); }
+    FILE *fp = fopen(path, "wb"); if (fp) { fwrite(data, 1, len, fp); fclose(fp); nx_wrote++; }
   }
 }
 static void file_unlink(const char *name) {
   for (file_t **pp = &files; *pp; pp = &(*pp)->next)
     if (!strcmp((*pp)->name, name)) { file_t *p = *pp; *pp = p->next; free(p->data); free(p); break; }
-  if (saveDir[0]) { char path[600]; file_path(path, sizeof path, name); remove(path); }
+  if (saveDir[0]) { char path[600]; file_path(path, sizeof path, name); remove(path); nx_wrote++; }
 }
 static void str(int adr, char *s) {
   int i;
@@ -1412,7 +1413,7 @@ static void sdWrite(uint8_t v) {
     sdWBuf[sdWN++] = v;
     if (sdWN == 514) {
       if (sdCard) vfat_write((uint32_t)sdWBlock, sdWBuf);
-      else if (sdFile && sdWritable) { sdSeek(sdWBlock); fwrite(sdWBuf, 1, 512, sdFile); fflush(sdFile); }
+      else if (sdFile && sdWritable) { sdSeek(sdWBlock); fwrite(sdWBuf, 1, 512, sdFile); fflush(sdFile); nx_wrote++; }
       if (dbg) { static int nw; if (nw++ < 50) DBG("SD card %d: block %ld written%s", sdCard, sdWBlock, sdCard ? " (in memory)" : sdWritable ? "" : " (dropped: read-only)"); }
       sdWBlock++; sdWState = sdWMulti ? 1 : 0;
       sdOutN = sdOutI = 0; sdPush(0xE5); sdPush(0xFF);
@@ -1790,20 +1791,21 @@ const uint32_t *nx_render(void) {
 }
 
 extern int sprTint;
-static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk);
-void nx_render_snap(const nx_snap_t *S, uint32_t *out) { renderSnap(S, out, 0); }
-int nx_render_snap_wide(const nx_snap_t *S, uint32_t *out) { return renderSnap(S, out, 1); }
+static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk, int yFrom, int yTo);
+void nx_render_snap(const nx_snap_t *S, uint32_t *out) { renderSnap(S, out, 0, 0, NX_H); }
+int nx_render_snap_wide(const nx_snap_t *S, uint32_t *out) { return renderSnap(S, out, 1, 0, NX_H); }
+int nx_render_snap_rows(const nx_snap_t *S, uint32_t *out, int y0, int y1) { return renderSnap(S, out, 1, y0, y1); }
 static uint32_t outWide[NX_W2 * NX_H];
 const uint32_t *nx_render_wide(int *w) {
   if (!own) own = nx_snap_new();
   nx_snapshot_taken(own);
-  *w = renderSnap(own, outWide, 1);
+  *w = renderSnap(own, outWide, 1, 0, NX_H);
   return outWide;
 }
 // wideOk: when the tilemap's 80 columns or Layer 2's 640x256 are on, the picture 640 across (each pixel of the other
 // layers twice), so they show every pixel; otherwise (and always without wideOk, as the original) 320, those two at half
 // width. Returns the width drawn.
-static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk) {
+static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk, int yFrom, int yTo) {   // (the rows from yFrom to before yTo: each is on its own)
   // (the same names as the machine's own, so what follows reads as the original's render())
   const uint8_t *reg = S->reg, *spr = S->spr, *pat = S->pat;
   const int *clipL2 = S->clipL2, *clipTm = S->clipTm, l2on = S->l2on;
@@ -1878,7 +1880,7 @@ static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk) {
   if (!(reg[0x15] & 2)) { sx1 = S->clipSpr[0] + 32; sx2 = S->clipSpr[1] + 32; sy1 = S->clipSpr[2] + 32; sy2 = S->clipSpr[3] + 32; }
   else if (reg[0x15] & 0x20) { sx1 = S->clipSpr[0] * 2; sx2 = S->clipSpr[1] * 2 + 1; sy1 = S->clipSpr[2]; sy2 = S->clipSpr[3]; }
   int fast = hw == 1 && order < 6 && !sprTint && (l2mode < 2 || !l2on) && !(tmOn && (reg[0x6B] & 0x40)) && !(ulaOn && tmxHi);
-  for (int y = 0; y < NX_H; y++) {
+  for (int y = yFrom; y < yTo; y++) {
     for (int x = 0; x < NX_W; x++) sprLine[x] = -1;
     for (int i = 0; i < nv && y >= sy1 && y <= sy2; i++) {
       int n = vis[i];

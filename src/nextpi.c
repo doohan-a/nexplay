@@ -94,7 +94,7 @@ static void say(const char *fmt, ...) {
 static double nowS(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
 
 #define DIR_ "/tmp/nexplay-pi"
-static char prog_[1100], args_[256];
+static char prog_[1100], args_[256], self_[900];   // (self_: the player's own path, asked as it starts: stick.h)
 static pthread_t th; static int running; static volatile int stopping;
 static volatile pid_t child;
 static int sndR = -1, sndW = -1;
@@ -281,8 +281,8 @@ int pi_start(const char *prog, const char *args, void (*log)(const char *)) {
   char to[300], self[900]; const char *sl = strrchr(prog, '/');
   mkdir(DIR_, 0755); snprintf(to, sizeof to, DIR_ "/%s", sl ? sl + 1 : prog);
   if (copyFile(prog, to)) { say("Pi: can't copy %s to " DIR_, prog); return -1; }
-  ssize_t k = readlink("/proc/self/exe", self, sizeof self - 1);
-  remove(DIR_ "/aplay"); if (k > 0) { self[k] = 0; if (symlink(self, DIR_ "/aplay")) say("Pi: no sound (%s)", strerror(errno)); }
+  snprintf(self, sizeof self, "%s", self_);
+  remove(DIR_ "/aplay"); if (self[0]) { if (symlink(self, DIR_ "/aplay")) say("Pi: no sound (%s)", strerror(errno)); }
   int fd[2]; if (pipe(fd)) return -1;
   sndR = fd[0]; sndW = fd[1];
   fcntl(sndR, F_SETFL, O_NONBLOCK); fcntl(sndR, F_SETFD, FD_CLOEXEC); fcntl(sndW, F_SETPIPE_SZ, 8192);
@@ -343,7 +343,7 @@ void pi_sound(float *buf, int n, int rate) {
 }
 void pi_aplay_main(int argc, char **argv) {
   const char *b = strrchr(argv[0], '/'), *s = getenv("NEXPLAY_PI_SOUND");
-  if (!s || strcmp(b ? b + 1 : argv[0], "aplay")) return;
+  if (!s || strcmp(b ? b + 1 : argv[0], "aplay")) { ssize_t k = readlink("/proc/self/exe", self_, sizeof self_ - 1); self_[k > 0 ? k : 0] = 0; return; }
   int out = atoi(s), ch = 1, rate = 8000;            // (aplay's own defaults)
   for (int i = 1; i + 1 < argc; i++) { if (!strcmp(argv[i], "-c")) ch = atoi(argv[i + 1]); if (!strcmp(argv[i], "-r")) rate = atoi(argv[i + 1]); }
   if (ch < 1 || ch > 2 || rate < 1000) _exit(1);

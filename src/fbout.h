@@ -11,6 +11,8 @@ typedef void (*fbout_log)(const char *fmt, ...);
 // OpenGL ES on the framebuffer: 0 and its context is current on this thread, or -1 (the log says why)
 int  egl_open(fbout_log log);
 void egl_swap(void);
+int  egl_take(void);                                      // its context to this thread (0), once the one that had it has let go:
+void egl_give(void);
 void egl_close(void);
 
 // The framebuffer itself: 0, or -1 (the log says why). A thread of its own scales each picture and waits for the screen.

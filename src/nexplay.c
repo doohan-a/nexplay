@@ -22,6 +22,7 @@
 #include "nextmp3.h"
 #include "crt.h"
 #include "fbout.h"
+#include "stick.h"
 #include <dlfcn.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -105,6 +106,7 @@ static int16_t EV_I16(const SDL_Event *ev, int off) { int16_t v; memcpy(&v, ev->
   X(int, SDL_GL_SetAttribute, (int, int)) \
   X(void *, SDL_GL_CreateContext, (SDL_Window *)) \
   X(void, SDL_GL_DeleteContext, (void *)) \
+  X(int, SDL_GL_MakeCurrent, (SDL_Window *, void *)) \
   X(int, SDL_GL_SetSwapInterval, (int)) \
   X(void, SDL_GL_SwapWindow, (SDL_Window *)) \
   X(void, SDL_GL_GetDrawableSize, (SDL_Window *, int *, int *)) \
@@ -133,10 +135,32 @@ SDL_FUNCS
 #undef X
 
 static FILE *logf_;
+static char logLast[4096]; static unsigned logN;   // (the last of the log, for when the stick it's on drops out: stick.h)
+static pthread_mutex_t logMu = PTHREAD_MUTEX_INITIALIZER;
 static void logm(const char *fmt, ...) {
   if (!logf_) return;
-  va_list ap; va_start(ap, fmt); vfprintf(logf_, fmt, ap); va_end(ap);
-  fputc('\n', logf_); fflush(logf_);
+  char b[1200]; va_list ap; va_start(ap, fmt); vsnprintf(b, sizeof b - 1, fmt, ap); va_end(ap); strcat(b, "\n");
+  pthread_mutex_lock(&logMu);
+  for (char *p = b; *p; p++) logLast[logN++ % sizeof logLast] = *p;
+  fputs(b, logf_); fflush(logf_);
+  pthread_mutex_unlock(&logMu);
+}
+static const char *logPath_;
+static void logAgain(void) {               // the stick is mounted again: the log goes on, from what was said last
+  if (!logPath_) return;
+  FILE *f = fopen(logPath_, "a"); if (!f) return;
+  pthread_mutex_lock(&logMu);
+  fprintf(f, "\n--- the stick dropped out: the last lines again, those that may not have reached it too\n");
+  for (unsigned i = logN > 3000 ? logN - 3000 : 0; i != logN; i++) fputc(logLast[i % sizeof logLast], f);
+  fflush(f); fsync(fileno(f)); logf_ = f;  // (the old one is left as it is: its file has gone)
+  pthread_mutex_unlock(&logMu);
+}
+// nexplay's own path, as it was when it started (asked again after the stick has dropped out, the system says another)
+static char self_[900];
+static ssize_t selfPath(char *out, size_t n) {
+  if (!self_[0]) { ssize_t k = readlink("/proc/self/exe", self_, sizeof self_ - 1); if (k <= 0) return -1; self_[k] = 0; }
+  size_t k = strlen(self_); if (k > n) return -1;
+  memcpy(out, self_, k); return (ssize_t)k;
 }
 
 // the log onto the stick now: it's switched off without warning, and what was said last is what's wanted
@@ -147,7 +171,7 @@ static int loadSDL(void) {
   void *lib = NULL;
   for (int i = 0; names[i] && !lib; i++) lib = dlopen(names[i], RTLD_NOW);
   if (!lib) {                                      // (none in the system: the one beside nexplay, from its Linux zip)
-    char p[1100]; ssize_t k = readlink("/proc/self/exe", p, sizeof p - 40);
+    char p[1100]; ssize_t k = selfPath(p, sizeof p - 40);
     if (k > 0) { p[k] = 0; char *sl = strrchr(p, '/'); if (sl) { strcpy(sl + 1, "libSDL2-2.0.so.0"); lib = dlopen(p, RTLD_NOW); } }
   }
   if (!lib) { const char *e = dlerror(); fprintf(stderr, "nexplay: no SDL2 here (%s)\n", e); logm("no SDL2: %s", e); return -1; }
@@ -400,7 +424,7 @@ static void showTexture(void) {
 // the display settings, kept beside nexplay (nexplay-settings.txt: "scanlines = medium", "scale = fit")
 static int scaleFromArgs;
 static void settingsPath(char *out, size_t n) {
-  char exe[900]; ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  char exe[900]; ssize_t k = selfPath(exe, sizeof exe - 1);
   if (k > 0) { exe[k] = 0; char *sl = strrchr(exe, '/'); if (sl) *sl = 0; snprintf(out, n, "%s/nexplay-settings.txt", exe); }
   else snprintf(out, n, "nexplay-settings.txt");
 }
@@ -477,25 +501,74 @@ static double nowS(void) { return (double)SDL_GetPerformanceCounter() / (double)
 static char savesOpt[1024];
 static int seenKey[NSC], seenBtn[64];
 
-// ---------- drawing on a second core ----------
-// After the frames due have run, the main thread copies what drawing needs (nx_snapshot) and the drawing thread draws
-// it while the next frames run; the main thread puts each finished picture on the screen (SDL's calls stay on it).
-// While the drawing thread is still busy, a new frame isn't handed over: the emulation never waits for it.
+// ---------- drawing on a second core, showing on a third ----------
+// After each frame the main thread copies what drawing needs (nx_snapshot) and the drawing thread draws it while the
+// next frames run. While the drawing thread is still busy, a new frame isn't handed over: the emulation never waits
+// for it. With OpenGL a third thread puts each finished picture on the screen, since that waits for the screen: the
+// OpenGL context is its own while a game plays (screenToThread) and the main thread's for the menus (screenToMain).
+// Without OpenGL the main thread shows them (SDL's renderer stays on it; the framebuffer has a thread of its own).
 static pthread_mutex_t rMu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t rCv = PTHREAD_COND_INITIALIZER;
 static nx_snap_t *snap;
-static uint32_t workPx[NX_W2 * NX_H], readyPx[NX_W2 * NX_H];
-static int workW, readyW, rBusy, rReady, rCount, threaded;
+static uint32_t picPx[3][NX_W2 * NX_H];
+static uint32_t *workPx = picPx[0], *readyPx = picPx[1], *showPx = picPx[2];   // (being drawn; finished; being shown: they change places)
+static int readyW, showW, rBusy, rReady, rCount, threaded;
 static double rTime;
+static void *glCtx;                        // (SDL's context; with OUT_EGL fbout.c has its own)
+static int showThr, showWant, showHas, showBad, sCount;   // showWant: the thread is to have the context; showHas: it has; showBad: it couldn't
+static double sTime;
+static int glTake(void) { return outBy == OUT_EGL ? egl_take() : SDL_GL_MakeCurrent(win, glCtx); }
+static void glGive(void) { if (outBy == OUT_EGL) egl_give(); else SDL_GL_MakeCurrent(win, NULL); }
+// A picture's rows, in bands: the drawing thread and a helper on another core each take the next one going, so whichever
+// has its core more to itself draws more of them
+#define BAND 16
+static int bandNext, bandLeft, helper, picN;   // (bandNext: the next band's first row; bandLeft: bands not finished; picN: the pictures so far)
+static int drawBands(void) {              // returns the picture's width (0: there were none left)
+  int w = 0, y;
+  while ((y = __atomic_fetch_add(&bandNext, BAND, __ATOMIC_ACQ_REL)) < NX_H) {
+    w = nx_render_snap_rows(snap, workPx, y, y + BAND);
+    __atomic_sub_fetch(&bandLeft, 1, __ATOMIC_ACQ_REL);
+  }
+  return w;
+}
+static pthread_mutex_t hMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t hCv = PTHREAD_COND_INITIALIZER;
+static int hBusy;
+static void *helperThread(void *u) {
+  (void)u;
+  pthread_mutex_lock(&hMu);
+  for (int seen = 0;;) {
+    while (picN == seen) pthread_cond_wait(&hCv, &hMu);
+    seen = picN; hBusy = 1;
+    pthread_mutex_unlock(&hMu);
+    drawBands();
+    pthread_mutex_lock(&hMu);
+    hBusy = 0; pthread_cond_broadcast(&hCv);
+  }
+  return NULL;
+}
+static int drawPicture(void) {
+  if (!helper) return nx_render_snap_wide(snap, workPx);
+  pthread_mutex_lock(&hMu);
+  while (hBusy) pthread_cond_wait(&hCv, &hMu);
+  bandLeft = NX_H / BAND; __atomic_store_n(&bandNext, 0, __ATOMIC_RELEASE);
+  picN++; pthread_cond_broadcast(&hCv);
+  pthread_mutex_unlock(&hMu);
+  int w = drawBands();
+  pthread_mutex_lock(&hMu);               // (the helper's last band; one it never woke for needs no waiting)
+  while (__atomic_load_n(&bandLeft, __ATOMIC_ACQUIRE) > 0) pthread_cond_wait(&hCv, &hMu);
+  pthread_mutex_unlock(&hMu);
+  return w ? w : nx_render_snap_rows(snap, workPx, 0, 0);
+}
 static void *renderThread(void *u) {
   (void)u;
   for (;;) {
     pthread_mutex_lock(&rMu);
     while (!rBusy) pthread_cond_wait(&rCv, &rMu);
     pthread_mutex_unlock(&rMu);
-    double t0 = nowS(); workW = nx_render_snap_wide(snap, workPx); double t1 = nowS();
+    double t0 = nowS(); int w = drawPicture(); double t1 = nowS();
     pthread_mutex_lock(&rMu);
-    memcpy(readyPx, workPx, sizeof(uint32_t) * workW * NX_H); readyW = workW;
+    uint32_t *p = workPx; workPx = readyPx; readyPx = p; readyW = w;
     rReady = 1; rBusy = 0; rTime += t1 - t0; rCount++;
     pthread_cond_broadcast(&rCv);
     pthread_mutex_unlock(&rMu);
@@ -507,19 +580,93 @@ static void renderStart(void) {           // hand the frame over, if the drawing
   if (!rBusy) { nx_snapshot(snap); rBusy = 1; pthread_cond_broadcast(&rCv); }
   pthread_mutex_unlock(&rMu);
 }
+static int takeReady(void) {              // (rMu held) the finished picture, if there is one, to be shown
+  if (!rReady) return 0;
+  uint32_t *p = showPx; showPx = readyPx; readyPx = p; showW = readyW; rReady = 0;
+  return 1;
+}
 static int renderShow(void) {             // a finished picture to the screen, if there is one
-  int got = 0;
-  pthread_mutex_lock(&rMu);
-  if (rReady) { uploadPx(readyPx, readyW); rReady = 0; got = 1; }
-  pthread_mutex_unlock(&rMu);
-  if (got) showTexture();
+  pthread_mutex_lock(&rMu); int got = takeReady(); pthread_mutex_unlock(&rMu);
+  if (got) { uploadPx(showPx, showW); showTexture(); }
   return got;
 }
-static void renderIdle(void) {            // wait for the drawing thread, and forget its picture
+static void *showThread(void *u) {
+  (void)u;
+  pthread_mutex_lock(&rMu);
+  for (;;) {
+    if (showWant && !showHas && !showBad) { if (glTake()) showBad = 1; else showHas = 1; pthread_cond_broadcast(&rCv); }
+    else if (!showWant && showHas) { glGive(); showHas = 0; pthread_cond_broadcast(&rCv); }
+    else if (showHas && takeReady()) {
+      pthread_mutex_unlock(&rMu);
+      double t0 = nowS(); uploadPx(showPx, showW); showTexture(); double t1 = nowS();
+      pthread_mutex_lock(&rMu); sTime += t1 - t0; sCount++;
+    } else pthread_cond_wait(&rCv, &rMu);
+  }
+  return NULL;
+}
+static void screenToThread(void) {        // a game plays: the context to the showing thread
+  if (!showThr || showBad || showHas) return;
+  glGive();
+  pthread_mutex_lock(&rMu);
+  showWant = 1; pthread_cond_broadcast(&rCv);
+  while (!showHas && !showBad) pthread_cond_wait(&rCv, &rMu);
+  int bad = showBad; if (bad) showWant = 0;
+  pthread_mutex_unlock(&rMu);
+  if (bad) { logm("showing: the third thread can't have OpenGL: on the main thread"); if (glTake()) logm("OpenGL can't be had back"); }
+}
+static void screenToMain(void) {          // the menus: back to the main thread
+  pthread_mutex_lock(&rMu);
+  int had = showHas; showWant = 0; pthread_cond_broadcast(&rCv);
+  while (showHas) pthread_cond_wait(&rCv, &rMu);
+  pthread_mutex_unlock(&rMu);
+  if (had && glTake()) logm("OpenGL can't be had back from the third thread");
+}
+// What a game writes (its saves, NextZXOS's card) is put on the stick soon after: once it's been quiet for a second, or
+// after three at most; on a thread of its own, since a stick can take a while. Left to the system it can be half a minute, and
+// a console switched off in between can lose the file, or leave the stick's file system damaged.
+// A Pi program writes files of its own (Encounters' save and log), which nx_wrote doesn't count: its folder is looked at
+static pthread_mutex_t kMu = PTHREAD_MUTEX_INITIALIZER;
+static char piDir[1300];                   // (the Pi program's folder while it runs, else empty)
+static void keepWatch(const char *prog) {  // NULL: no more
+  pthread_mutex_lock(&kMu);
+  snprintf(piDir, sizeof piDir, "%s", prog ? prog : ""); char *sl = strrchr(piDir, '/'); if (sl) *sl = 0; else if (prog) strcpy(piDir, ".");
+  pthread_mutex_unlock(&kMu);
+}
+static unsigned folderMark(const char *dir) {   // a number that changes when a file in it is written, made or removed
+  DIR *d = opendir(dir); if (!d) return 0;
+  struct dirent *de; unsigned m = 0;
+  while ((de = readdir(d))) {
+    char path[1600]; struct stat st; snprintf(path, sizeof path, "%s/%s", dir, de->d_name);
+    if (!stat(path, &st) && S_ISREG(st.st_mode)) m += ((unsigned)st.st_size * 31u + (unsigned)st.st_mtime + 1) * 2654435761u ^ (unsigned)st.st_ino;
+  }
+  closedir(d); return m;
+}
+static void *keepThread(void *u) {
+  (void)u;
+  unsigned kept = nx_wrote, last = kept, mark = 0, extra = 0; int waited = 0; char dir[1300] = "", was[1300] = "";
+  for (;;) {
+    SDL_Delay(500);
+    pthread_mutex_lock(&kMu); strcpy(dir, piDir); pthread_mutex_unlock(&kMu);
+    unsigned m = dir[0] ? folderMark(dir) : 0;
+    if (dir[0] && !strcmp(dir, was) && m != mark) extra++;       // (something new there)
+    mark = m; strcpy(was, dir);
+    unsigned now = nx_wrote + extra;
+    if (now == kept) { last = now; waited = 0; continue; }
+    waited++;
+    if ((now != last || waited < 2) && waited < 6) { last = now; continue; }
+    if (stick_lost()) continue;                                  // (there's nowhere to put it: again when it's back)
+    double t0 = nowS(); sync(); if (stick_lost()) continue;
+    kept = now; last = now; waited = 0;
+    static int n; if (n++ < 20) logm("saved to the stick (%.0f ms)", (nowS() - t0) * 1000);
+  }
+  return NULL;
+}
+static void renderIdle(void) {            // wait for the drawing thread, and forget its picture; the screen is the main thread's
   pthread_mutex_lock(&rMu);
   while (rBusy) pthread_cond_wait(&rCv, &rMu);
   rReady = 0;
   pthread_mutex_unlock(&rMu);
+  screenToMain();
 }
 
 // returns 1 to go back to the menu, 0 to quit altogether
@@ -726,7 +873,7 @@ static void piStart(const char *nexPath) {
     char *sp = strchr(o, ' '); if (sp) { *sp++ = 0; snprintf(args, sizeof args, "%s", sp); }
     const char *sl = strrchr(nexPath, '/'); snprintf(prog, sizeof prog, "%.*s%s", sl ? (int)(sl + 1 - nexPath) : 0, nexPath, o);
   } else if (!pi_find(nexPath, prog, sizeof prog)) return;
-  pi_start(prog, args, piLog);
+  if (!pi_start(prog, args, piLog)) keepWatch(prog);
 }
 static char gamesRoot[1100];                  // the menu's folder: NextZXOS's second card
 // NextZXOS's second card: the games folder (the menu's, or the one above the image's own: ZX-Next-Games/NextZXOS/)
@@ -735,12 +882,24 @@ static void osFolder(const char *img, char *out, size_t n) {
   snprintf(out, n, "%s", img);
   for (int i = 0; i < 2; i++) { char *sl = strrchr(out, '/'); if (sl) *sl = 0; else { snprintf(out, n, i ? "." : ".."); return; } }
 }
+static void cantPlay(void) {               // the game wouldn't load: said on the screen, not just in the log
+  int gone = stick_lost(); char w[200], l1[52], l2[52] = ""; stick_why(w, sizeof w);
+  for (int i = 0; i < NX_W * NX_H; i++) menuPx[i] = 0xFF2A1A12;
+  text(16, 60, gone ? "THE USB STICK HAS DROPPED OUT" : "THIS GAME WON'T LOAD", 0xFF3FD9FF, 1);
+  if (gone) {
+    text(16, 84, "PULL IT OUT AND PUT IT BACK IN,", 0xFFFFFFFF, 1); text(16, 98, "THEN CHOOSE THE GAME AGAIN.", 0xFFFFFFFF, 1);
+    snprintf(l1, sizeof l1, "%.48s", w); if (strlen(w) > 48) snprintf(l2, sizeof l2, "%.48s", w + 48);
+    text(16, 130, l1, 0xFF909090, 1); text(16, 142, l2, 0xFF909090, 1);
+  } else text(16, 84, "NEXPLAY-LOG.TXT SAYS WHY.", 0xFFFFFFFF, 1);
+  present(menuPx); logKeep(); SDL_Delay(gone ? 5000 : 2500);
+}
 static int play(const char *nexPath) {
   char saves[1100];
   if (savesOpt[0]) snprintf(saves, sizeof saves, "%s", savesOpt);
   else { snprintf(saves, sizeof saves, "%s", nexPath); char *sl = strrchr(saves, '/'); if (sl) strcpy(sl + 1, "saves"); else strcpy(saves, "saves"); }
   if (!isImg(nexPath)) mkdir(saves, 0777);   // (NextZXOS keeps its files on its card)
   if (threaded) renderIdle();
+  if (stick_lost()) stick_wait(6);
   if (isImg(nexPath)) {                       // NextZXOS, its card the image (written to, as a real card)
     char rom[1100], mmc[1100];
     if (!osRoms(nexPath, rom, mmc, sizeof rom) || nx_load_rom(rom)) { logm("%s: no enNextZX.rom and enNxtmmc.rom beside it", nexPath); return 1; }
@@ -753,16 +912,17 @@ static int play(const char *nexPath) {
     char rp[1100], exe[900]; int got = 0;
     const char *env = getenv("NEXT_ROM");
     if (env && !nx_load_rom(env)) { got = 1; snprintf(rp, sizeof rp, "%s", env); }
-    if (!got) { ssize_t n = readlink("/proc/self/exe", exe, sizeof exe - 1); if (n > 0) { exe[n] = 0; char *sl = strrchr(exe, '/'); if (sl) { *sl = 0; snprintf(rp, sizeof rp, "%s/48.rom", exe); got = !nx_load_rom(rp); } } }
+    if (!got) { ssize_t n = selfPath(exe, sizeof exe - 1); if (n > 0) { exe[n] = 0; char *sl = strrchr(exe, '/'); if (sl) { *sl = 0; snprintf(rp, sizeof rp, "%s/48.rom", exe); got = !nx_load_rom(rp); } } }
     if (!got) { snprintf(rp, sizeof rp, "%s", nexPath); char *sl = strrchr(rp, '/'); if (sl) strcpy(sl + 1, "48.rom"); else strcpy(rp, "48.rom"); got = !nx_load_rom(rp); }
     static int said; if (!said) { said = 1; logm(got ? "ROM: %s" : "no 48.rom (programs that call the ROM won't run)", rp); }
   }
-  if (nx_load_file(nexPath, saves)) { logm("%s isn't a .nex (or can't be read)", nexPath); return 1; }
+  if (nx_load_file(nexPath, saves)) { logm("%s isn't a .nex (or can't be read)", nexPath); cantPlay(); return 1; }
   }
   nx_set_speed(-1); defaultBindings(); loadConfig(nexPath); releaseAll();
   logm("playing %s (saves in %s)", nexPath, saves);
   if (audioDev) { SDL_LockAudioDevice(audioDev); rIn = rOut = 0; SDL_UnlockAudioDevice(audioDev); owedSamples = 0; }
   if (!isImg(nexPath)) piStart(nexPath);
+  if (threaded) screenToThread();
   logKeep();
 
   double last = nowS(), owed = 0, statT = last, tEmu = 0, tSnd = 0, tRender = 0, tPresent = 0;
@@ -825,6 +985,7 @@ static int play(const char *nexPath) {
       int r = pauseMenu(nexPath);
       if (r == 1) { result = 1; goto done; }
       if (r == 2) { result = 0; goto done; }
+      if (threaded) screenToThread();
       last = nowS(); owed = 0; statT = last; frames = shown = 0; tEmu = tSnd = tRender = tPresent = 0;
       continue;
     }
@@ -835,27 +996,27 @@ static int play(const char *nexPath) {
       double t0 = nowS(); nx_frame(); double t1 = nowS(); frameSound(); tEmu += nowS() - t0; tSnd += nowS() - t1;
       { char ln[256]; if (nx_pi_line(ln, sizeof ln) && !mp3_shell(ln, nexPath, piLog)) logm("to the Pi's shell (nothing runs it): %s", ln); }
       owed -= 20; ran++; frames++; tapTick();
+      if (threaded) { t0 = nowS(); renderStart(); tRender += nowS() - t0; }   // (drawing: just the copy, here; each frame, so catching up doesn't hold the pictures back)
     }
     if (pendingShot[0] && ran) { int w; const uint32_t *px = nx_render_wide(&w); saveShot(px, w); }   // (a picture asked for: drawn here, once)
     int didShow = 0;
     if (threaded) {
-      if (ran) { double t0 = nowS(); renderStart(); tRender += nowS() - t0; }       // (drawing: just the copy, here)
       double t0 = nowS();
-      if (renderShow()) { tPresent += nowS() - t0; shown++; didShow = 1; }
+      if (!showHas && renderShow()) { tPresent += nowS() - t0; shown++; didShow = 1; }
     } else if (ran) {
       double t0 = nowS(); int w; const uint32_t *px = nx_render_wide(&w); double t1 = nowS();
       uploadPx(px, w); showTexture(); double t2 = nowS();
       tRender += t1 - t0; tPresent += t2 - t1; shown++; didShow = 1;
     }
     if (!ran && !didShow) {
-      int wait = (int)(20 - owed); if (wait > 1) SDL_Delay(threaded ? 1 : wait - 1);    // (threaded: a picture may be nearly done)
+      int wait = (int)(20 - owed); if (wait > 1) SDL_Delay(threaded && !showHas ? 1 : wait - 1);    // (threaded: a picture may be nearly done, to be shown here)
     }
     if (now - statT >= 5) {
       double span = now - statT;
       if (threaded) {
-        pthread_mutex_lock(&rMu); double rt = rTime; int rc = rCount; rTime = 0; rCount = 0; pthread_mutex_unlock(&rMu);
-        logm("speed: %.1f frames/s emulated (50 is full speed), %.1f shown; per second: emulation+sound %.0f ms (sound %.0f), copying for drawing %.0f ms, showing %.0f ms; drawing thread: %.1f pictures/s, %.0f ms",
-             frames / span, shown / span, tEmu / span * 1000, tSnd / span * 1000, tRender / span * 1000, tPresent / span * 1000, rc / span, rt / span * 1000);
+        pthread_mutex_lock(&rMu); double rt = rTime; int rc = rCount; rTime = 0; rCount = 0; int own = showHas; if (own) { tPresent = sTime; shown = sCount; } sTime = 0; sCount = 0; pthread_mutex_unlock(&rMu);
+        logm("speed: %.1f frames/s emulated (50 is full speed), %.1f shown; per second: emulation+sound %.0f ms (sound %.0f), copying for drawing %.0f ms, showing%s %.0f ms; drawing thread: %.1f pictures/s, %.0f ms",
+             frames / span, shown / span, tEmu / span * 1000, tSnd / span * 1000, tRender / span * 1000, own ? " (on its own thread)" : "", tPresent / span * 1000, rc / span, rt / span * 1000);
       } else
         logm("speed: %.1f frames/s emulated (50 is full speed), %.1f shown; per second: emulation+sound %.0f ms (sound %.0f), drawing %.0f ms, showing %.0f ms",
              frames / span, shown / span, tEmu / span * 1000, tSnd / span * 1000, tRender / span * 1000, tPresent / span * 1000);
@@ -866,7 +1027,7 @@ static int play(const char *nexPath) {
   }
 done:
   logm("leaving the game"); logKeep();       // (each step said, and kept: if one hangs, the log says which)
-  pi_stop(); mp3_stop();
+  pi_stop(); mp3_stop(); keepWatch(NULL);
   logm("left: the Pi's program and sound stopped"); logKeep();
   if (threaded) renderIdle();
   releaseAll();
@@ -1069,7 +1230,7 @@ static int menu(const char *dir) {
 enum { VID_AUTO, VID_SDL, VID_MALI, VID_FB };
 static int videoNamed(const char *v) { return !strcasecmp(v, "sdl") ? VID_SDL : !strcasecmp(v, "mali") ? VID_MALI : !strcasecmp(v, "fb") ? VID_FB : VID_AUTO; }
 static int videoFile(void) {                   // nexplay-video.txt, beside nexplay: its first word
-  char exe[900], path[1000], w[32] = ""; ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  char exe[900], path[1000], w[32] = ""; ssize_t k = selfPath(exe, sizeof exe - 1);
   if (k <= 0) return VID_AUTO;
   exe[k] = 0; char *sl = strrchr(exe, '/'); if (sl) *sl = 0;
   snprintf(path, sizeof path, "%s/nexplay-video.txt", exe);
@@ -1089,7 +1250,7 @@ static int openSDL(int windowed, int noGL) {   // SDL's window, with OpenGL ES i
     if (!ctx) logm("no OpenGL ES context (%s): SDL's renderer instead", SDL_GetError());
     else if (crt_init()) { logm("the CRT shader didn't start (%s): SDL's renderer instead", crt_error()); SDL_GL_DeleteContext(ctx); }
     else {
-      useGL = 1; if (SDL_GL_SetSwapInterval(1) < 0) logm("no vsync: %s", SDL_GetError());
+      useGL = 1; glCtx = ctx; if (SDL_GL_SetSwapInterval(1) < 0) logm("no vsync: %s", SDL_GetError());
       int ow, oh; SDL_GL_GetDrawableSize(win, &ow, &oh);
       logm("renderer: OpenGL ES, the CRT shader (%s), screen %dx%d", crt_info(), ow, oh);
       return 0;
@@ -1146,6 +1307,8 @@ int main(int argc, char **argv) {
     else target = argv[i];
   }
   if (!target) { fprintf(stderr, "nexplay [--log file] [--saves dir] [--window] [--scale fit|integer|smooth] [--one-thread] [--no-gl] [--video auto|sdl|mali|fb] game.nex|folder\n"); return 1; }
+  { char p[900]; selfPath(p, sizeof p); }
+  logPath_ = logPath;
   if (logPath) logf_ = fopen(logPath, "a");      // (added to: the launcher writes what it knows first)
   logm("nexplay: %s", target);
   if (video < 0) video = videoFile();
@@ -1167,9 +1330,15 @@ int main(int argc, char **argv) {
   if (!oneThread) {
     pthread_t th;
     snap = nx_snap_new();
-    if (snap && !pthread_create(&th, NULL, renderThread, NULL)) { threaded = 1; logm("drawing: on a second thread"); }
+    if (snap && !pthread_create(&th, NULL, renderThread, NULL)) {
+      threaded = 1; logm("drawing: on a second thread");
+      if (sysconf(_SC_NPROCESSORS_ONLN) > 2 && !getenv("NEXPLAY_NO_HELPER") && !pthread_create(&th, NULL, helperThread, NULL)) { helper = 1; logm("drawing: shared with another thread"); }
+      if (useGL && !getenv("NEXPLAY_NO_SHOW_THREAD") && !pthread_create(&th, NULL, showThread, NULL)) { showThr = 1; logm("showing: on a third thread"); }
+    }
     else logm("drawing: on the main thread (no second thread)");
   } else logm("drawing: on the main thread (--one-thread)");
+
+  { pthread_t th; if (pthread_create(&th, NULL, keepThread, NULL)) logm("no thread to keep the saves"); }
 
   SDL_AudioSpec want, have; memset(&want, 0, sizeof want); memset(&have, 0, sizeof have);
   want.freq = 22050; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 512; want.callback = audioCallback;
@@ -1185,6 +1354,8 @@ int main(int argc, char **argv) {
     const char *nm = SDL_JoystickNameForIndex(i);
     logm("joystick %d: %s (%d axes, %d buttons, %d hats)", i, nm ? nm : "?", j ? SDL_JoystickNumAxes(j) : 0, j ? SDL_JoystickNumButtons(j) : 0, j ? SDL_JoystickNumHats(j) : 0);
   }
+
+  if (!strncmp(target, "/tmp/pcu/", 9)) stick_start("/tmp/pcu", target, logm, logAgain);   // (THESpectrum's)
 
   struct stat st;
   if (!stat(target, &st) && S_ISDIR(st.st_mode)) { snprintf(gamesRoot, sizeof gamesRoot, "%s", target); menu(target); } else play(target);

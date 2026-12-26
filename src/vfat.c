@@ -8,6 +8,7 @@
 // Layout: an MBR, one FAT32 partition from block 2048, 32K clusters: the free ones first (from cluster 2: NextZXOS
 // looks for free clusters from the FAT's start, a block at a time, so they're found at once), then every folder and
 // file in clusters of its own, one after another, the root folder first.
+#include "nextcore.h"
 #include "vfat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -380,7 +381,7 @@ static int writeFile(const char *path, uint32_t clus, uint32_t size) {
   size_t pl = strlen(path) + 16; char *tmp = malloc(pl); snprintf(tmp, pl, "%s.nexplay-tmp", path);
   FILE *fp = fopen(tmp, "wb"); int r = -1;
   if (fp) { r = chain(clus, size, fp); if (fclose(fp)) r = -1; }
-  if (!r) { remove(path); if (rename(tmp, path)) r = -1; }
+  if (!r) { remove(path); if (rename(tmp, path)) r = -1; else nx_wrote++; }
   if (r) remove(tmp);
   fprintf(stderr, "vfat: %s %s (%u bytes)\n", r ? "couldn't write" : "wrote", path, size);
   free(tmp); return r;

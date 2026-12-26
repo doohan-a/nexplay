@@ -6,6 +6,7 @@
 | `src/nexplay.c` | The player: full screen with SDL2 (opened at run time from the system's `libSDL2-2.0.so.0`), keys, joystick, sound, a menu of a folder's games. |
 | `src/crt.c`, `.h` | The CRT picture (OpenGL ES on the console's Mali-400). |
 | `src/fbout.c` | The screen without SDL's window, for a console whose SDL2 has no OpenGL (THESpectrum's later firmware, video driver `malifb`): OpenGL ES through the Mali library's own EGL, or the CPU into `/dev/fb0`. `--video mali` or `--video fb` (or that word in `nexplay-video.txt` beside nexplay) tries one on any console. |
+| `src/stick.c` | THESpectrum's USB stick, if it drops out while nexplay runs: mounted again when it's back, and what the kernel said about it kept in `nexplay-usb.txt` at the top of the stick. |
 | `src/nextpi.c`, `.h` | The Next's Raspberry Pi: runs a Pi program on another of this machine's cores (Linux only). |
 | `src/nextpi-wsl.c` | The same for `nexwin`, with the Pi's program in WSL. |
 | `src/nextmp3.c`, `.h` | The MP3s a game has the Pi play. |

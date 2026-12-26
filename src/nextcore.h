@@ -37,6 +37,9 @@ void nx_snapshot(nx_snap_t *s);
 void nx_render_snap(const nx_snap_t *s, uint32_t *out);      // out: NX_W * NX_H pixels
 // the same, but 640 across when the tilemap's 80 columns or Layer 2's 640x256 are on (out: NX_W2 * NX_H): the width
 int nx_render_snap_wide(const nx_snap_t *s, uint32_t *out);
+int nx_render_snap_rows(const nx_snap_t *s, uint32_t *out, int y0, int y1);   // the same, rows y0 to y1 - 1 alone: several threads can share a picture
+// Counts up as a game's files are written (its saves, NextZXOS's card): the player has them put on the disk soon after
+extern volatile unsigned nx_wrote;
 const uint32_t *nx_render_wide(int *w);              // nx_render so: *w the width (320 or 640)
 // when to take the picture: at line l of each frame (248, as the frame interrupt comes: what the screen showed before
 // the game changes it for the next), or -1 at the frame's end (as the original). nx_snapshot_taken gives it (or one now).
