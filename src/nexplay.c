@@ -8,6 +8,9 @@
 //   --saves dir     where the games' files (their saves) go (default: a "saves" folder beside each game)
 //   --window        a window instead of the full screen
 //   --scale fit|integer|smooth   fit the screen with sharp pixels (default), whole steps only, or smoothed
+//   --video auto|sdl|mali|fb     how to reach the screen: SDL's window, and without OpenGL there (THESpectrum's later
+//                   firmware) the Mali library directly, then the framebuffer (fbout.c); or only the one named. Also
+//                   the first word of nexplay-video.txt beside nexplay
 //   --one-thread    draw on the emulation's own thread (by default the picture is drawn on a second core)
 // A game's own keys: game.keys beside game.nex, lines "name = binding" (see docs/PLAYING.md); "speed = 3.5"
 // (or 7, 14, 28) runs the CPU at that speed whatever the game asks for (one made for an older Next's speed).
@@ -18,6 +21,7 @@
 #include "nextpi.h"
 #include "nextmp3.h"
 #include "crt.h"
+#include "fbout.h"
 #include <dlfcn.h>
 #include <dirent.h>
 #include <pthread.h>
@@ -90,6 +94,7 @@ static int16_t EV_I16(const SDL_Event *ev, int off) { int16_t v; memcpy(&v, ev->
   X(const char *, SDL_GetCurrentVideoDriver, (void)) \
   X(const char *, SDL_GetCurrentAudioDriver, (void)) \
   X(SDL_Window *, SDL_CreateWindow, (const char *, int, int, int, int, uint32_t)) \
+  X(void, SDL_DestroyWindow, (SDL_Window *)) \
   X(SDL_Renderer *, SDL_CreateRenderer, (SDL_Window *, int, uint32_t)) \
   X(int, SDL_GetRendererInfo, (SDL_Renderer *, SDL_RendererInfo *)) \
   X(int, SDL_GetRendererOutputSize, (SDL_Renderer *, int *, int *)) \
@@ -133,6 +138,9 @@ static void logm(const char *fmt, ...) {
   va_list ap; va_start(ap, fmt); vfprintf(logf_, fmt, ap); va_end(ap);
   fputc('\n', logf_); fflush(logf_);
 }
+
+// the log onto the stick now: it's switched off without warning, and what was said last is what's wanted
+static void logKeep(void) { if (logf_) { fflush(logf_); fsync(fileno(logf_)); } }
 
 static int loadSDL(void) {
   const char *names[] = { "libSDL2-2.0.so.0", "libSDL2-2.0.so", "libSDL2.so", NULL };
@@ -316,22 +324,30 @@ static int scaleMode;          // 0 fit (sharp), 1 whole steps, 2 smooth
 static int scanlines;          // 0 off, 1 light, 2 medium, 3 strong
 static int crtCurve, rfNoise;  // (OpenGL only) the screen's curve: 0 flat, 1 light, 2 strong; RF noise: 0 off, 1 light, 2 heavy
 static int useGL;              // the picture through OpenGL ES (crt.c's shader), not SDL's renderer
+static enum { OUT_SDL, OUT_EGL, OUT_FB } outBy;    // whose screen: SDL's window, or fbout.c's EGL or framebuffer
 static const char *SCALE_NAME[] = { "FIT", "WHOLE STEPS", "SMOOTH" }, *SCAN_NAME[] = { "OFF", "LIGHT", "MEDIUM", "STRONG" };
 static const char *CURVE_NAME[] = { "FLAT", "LIGHT", "STRONG" }, *NOISE_NAME[] = { "OFF", "LIGHT", "HEAVY" };
+// the first key, mouse and joystick event, in the log: that SDL's input works without a window of its own (fbout.c)
+static void logInput(const SDL_Event *ev) {
+  static int seen; int k = ev->type >> 8, bit = k == 3 ? 1 : k == 4 ? 2 : k == 6 ? 4 : 0;
+  if (!bit || (seen & bit) || ev->type == 0x605 || ev->type == 0x606) return;      // (0x605, 0x606: a joystick plugged in, out)
+  seen |= bit; logm("input: the first %s event (0x%x)", k == 3 ? "key" : k == 4 ? "mouse" : "joystick", ev->type);
+}
 static void showTexture(void);
-static void outputSize(int *ow, int *oh) { *ow = *oh = 0; if (useGL) SDL_GL_GetDrawableSize(win, ow, oh); else SDL_GetRendererOutputSize(ren, ow, oh); }
+static void outputSize(int *ow, int *oh) { *ow = *oh = 0; if (outBy != OUT_SDL) fbout_size(ow, oh); else if (useGL) SDL_GL_GetDrawableSize(win, ow, oh); else SDL_GetRendererOutputSize(ren, ow, oh); }
 // the picture: 320 across, or 640 (the tilemap's 80 columns, Layer 2's 640x256: nx_render_wide), shown the same size
 static int texW = NX_W;
 static int makeTexture(void);
 static void uploadPx(const uint32_t *px, int w) {
   if (useGL) { crt_upload(px, w, NX_H); return; }
+  if (outBy == OUT_FB) { fb_upload(px, w, NX_H); return; }
   if (w != texW) { texW = w; makeTexture(); }
   SDL_UpdateTexture(tex, NULL, px, w * 4);
 }
 static void present(const uint32_t *px) { uploadPx(px, NX_W); showTexture(); }
 // the game's texture, made again when the scaling changes (smooth or sharp is fixed when a texture is made)
 static int makeTexture(void) {
-  if (useGL) return 0;                                 // (GL: the shader's texture, its filtering set as it draws)
+  if (useGL || outBy == OUT_FB) return 0;              // (GL: the shader's texture, its filtering set as it draws)
   SDL_SetHint("SDL_RENDER_SCALE_QUALITY", scaleMode == 2 ? "1" : "0");
   SDL_Texture *t = SDL_CreateTexture(ren, SDL_PIXELFORMAT_ABGR8888, SDL_TEXTUREACCESS_STREAMING, texW, NX_H);
   if (!t) { logm("SDL_CreateTexture: %s", SDL_GetError()); return -1; }
@@ -371,9 +387,10 @@ static void showTexture(void) {
   if (useGL) {
     crt_look look = { crtCurve, scanlines, rfNoise, scaleMode == 2 };
     crt_draw(ow, oh, dst.x, dst.y, dst.w, dst.h, &look);
-    SDL_GL_SwapWindow(win);
+    if (outBy == OUT_EGL) egl_swap(); else SDL_GL_SwapWindow(win);
     return;
   }
+  if (outBy == OUT_FB) { fb_show(dst.x, dst.y, dst.w, dst.h, scanlines, scaleMode == 2); return; }
   SDL_SetRenderDrawColor(ren, 0, 0, 0, 255);
   SDL_RenderClear(ren);
   SDL_RenderCopy(ren, tex, NULL, &dst);
@@ -641,7 +658,7 @@ static int pauseMenu(const char *nexPath) {
   enum { P_RESUME, P_SPEED, P_SCAN, P_SCALE, P_CURVE, P_NOISE, P_QUIT, P_N };
   static const char *LABEL[] = { "RESUME", "CPU SPEED", "SCANLINES", "SCALING", "CRT CURVE", "RF NOISE", "QUIT GAME" };
   int sel = P_RESUME, axisX = 0, axisY = 0, result = -1, speed = keysSpeed(nexPath);
-  logm("paused");
+  logm("paused"); logKeep();
   SDL_Event ev;
   while (result < 0) {
     if (remoteCheck()) { result = 1; break; }               // (the PC: another game, the games, a restart)
@@ -746,12 +763,14 @@ static int play(const char *nexPath) {
   logm("playing %s (saves in %s)", nexPath, saves);
   if (audioDev) { SDL_LockAudioDevice(audioDev); rIn = rOut = 0; SDL_UnlockAudioDevice(audioDev); owedSamples = 0; }
   if (!isImg(nexPath)) piStart(nexPath);
+  logKeep();
 
   double last = nowS(), owed = 0, statT = last, tEmu = 0, tSnd = 0, tRender = 0, tPresent = 0;
   int frames = 0, shown = 0, result = 1, wantPause = 0;
   for (;;) {
     SDL_Event ev;
     while (SDL_PollEvent(&ev)) {
+      logInput(&ev);
       switch (ev.type) {
         case SDL_QUIT_EV: result = 0; goto done;
         case SDL_KEYDOWN: case SDL_KEYUP: {
@@ -840,14 +859,19 @@ static int play(const char *nexPath) {
       } else
         logm("speed: %.1f frames/s emulated (50 is full speed), %.1f shown; per second: emulation+sound %.0f ms (sound %.0f), drawing %.0f ms, showing %.0f ms",
              frames / span, shown / span, tEmu / span * 1000, tSnd / span * 1000, tRender / span * 1000, tPresent / span * 1000);
+      if (outBy == OUT_FB) { char b[200]; fb_stats(b, sizeof b); logm("screen: %s", b); }
+      { static int n; if (n++ < 6) logKeep(); }             // (the first few: enough to see how a game went)
       statT = now; frames = shown = 0; tEmu = tSnd = tRender = tPresent = 0;
     }
   }
 done:
+  logm("leaving the game"); logKeep();       // (each step said, and kept: if one hangs, the log says which)
   pi_stop(); mp3_stop();
+  logm("left: the Pi's program and sound stopped"); logKeep();
   if (threaded) renderIdle();
   releaseAll();
   sync();                                    // (NextZXOS's card: what it wrote, on the stick)
+  logm("left: back to the menu"); logKeep();
   return result;
 }
 
@@ -994,6 +1018,7 @@ static int menu(const char *dir) {
     // input
     SDL_Event ev; int go = 0, mv = 0, sp = 0;   // (sp: left/right, the speed)
     while (SDL_PollEvent(&ev)) {
+      logInput(&ev);
       if (ev.type == SDL_QUIT_EV) return 0;
       if (ev.type == SDL_KEYDOWN) {
         int sc = EV_I32(&ev, 16);
@@ -1038,33 +1063,26 @@ static int menu(const char *dir) {
   }
 }
 
-int main(int argc, char **argv) {
-  pi_aplay_main(argc, argv);
-  const char *target = NULL, *logPath = NULL; int windowed = 0, oneThread = 0, noGL = 0;
-  for (int i = 1; i < argc; i++) {
-    if (!strcmp(argv[i], "--log") && i + 1 < argc) logPath = argv[++i];
-    else if (!strcmp(argv[i], "--one-thread")) oneThread = 1;
-    else if (!strcmp(argv[i], "--saves") && i + 1 < argc) snprintf(savesOpt, sizeof savesOpt, "%s", argv[++i]);
-    else if (!strcmp(argv[i], "--window")) windowed = 1;
-    else if (!strcmp(argv[i], "--no-gl")) noGL = 1;
-    else if (!strcmp(argv[i], "--scale") && i + 1 < argc) { i++; scaleMode = !strcmp(argv[i], "integer") ? 1 : !strcmp(argv[i], "smooth") ? 2 : 0; scaleFromArgs = 1; }
-    else target = argv[i];
-  }
-  if (!target) { fprintf(stderr, "nexplay [--log file] [--saves dir] [--window] [--scale fit|integer|smooth] [--one-thread] [--no-gl] game.nex|folder\n"); return 1; }
-  if (logPath) logf_ = fopen(logPath, "a");      // (added to: the launcher writes what it knows first)
-  logm("nexplay: %s", target);
-  if (loadSDL()) return 1;
-
-  SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
-  SDL_SetHint("SDL_RENDER_SCALE_QUALITY", scaleMode == 2 ? "1" : "0");
-  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0) {
-    logm("SDL_Init with sound failed (%s): trying without", SDL_GetError());
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0) { logm("SDL_Init: %s", SDL_GetError()); fprintf(stderr, "nexplay: %s\n", SDL_GetError()); return 1; }
-  }
-  logm("video driver: %s", SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
+// ---------------------------------------------------------------------------------------------------------------------
+// Opening the screen
+// ---------------------------------------------------------------------------------------------------------------------
+enum { VID_AUTO, VID_SDL, VID_MALI, VID_FB };
+static int videoNamed(const char *v) { return !strcasecmp(v, "sdl") ? VID_SDL : !strcasecmp(v, "mali") ? VID_MALI : !strcasecmp(v, "fb") ? VID_FB : VID_AUTO; }
+static int videoFile(void) {                   // nexplay-video.txt, beside nexplay: its first word
+  char exe[900], path[1000], w[32] = ""; ssize_t k = readlink("/proc/self/exe", exe, sizeof exe - 1);
+  if (k <= 0) return VID_AUTO;
+  exe[k] = 0; char *sl = strrchr(exe, '/'); if (sl) *sl = 0;
+  snprintf(path, sizeof path, "%s/nexplay-video.txt", exe);
+  FILE *fp = fopen(path, "r"); if (!fp) return VID_AUTO;
+  if (fscanf(fp, "%31s", w) != 1) w[0] = 0;
+  fclose(fp);
+  logm("nexplay-video.txt: %s", w);
+  return videoNamed(w);
+}
+static int openSDL(int windowed, int noGL) {   // SDL's window, with OpenGL ES in it or SDL's own renderer
   win = SDL_CreateWindow("nexplay", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, NX_W * 2, NX_H * 2, SDL_WINDOW_OPENGL | (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
-  if (!win) { logm("SDL_CreateWindow: %s", SDL_GetError()); return 1; }
-  if (!noGL && !getenv("NEXPLAY_NO_GL")) {      // OpenGL ES 2 of our own: the CRT shader (crt.c)
+  if (!win) { logm("SDL_CreateWindow: %s", SDL_GetError()); return -1; }
+  if (!noGL) {                                 // OpenGL ES 2 of our own: the CRT shader (crt.c)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
     void *ctx = SDL_GL_CreateContext(win);
@@ -1074,15 +1092,73 @@ int main(int argc, char **argv) {
       useGL = 1; if (SDL_GL_SetSwapInterval(1) < 0) logm("no vsync: %s", SDL_GetError());
       int ow, oh; SDL_GL_GetDrawableSize(win, &ow, &oh);
       logm("renderer: OpenGL ES, the CRT shader (%s), screen %dx%d", crt_info(), ow, oh);
+      return 0;
     }
   }
-  if (!useGL) {
-    ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    if (!ren) { logm("accelerated renderer failed (%s): trying any", SDL_GetError()); ren = SDL_CreateRenderer(win, -1, 0); }
-    if (!ren) { logm("SDL_CreateRenderer: %s", SDL_GetError()); return 1; }
-    SDL_RendererInfo ri; memset(&ri, 0, sizeof ri);
-    if (!SDL_GetRendererInfo(ren, &ri)) { int ow, oh; SDL_GetRendererOutputSize(ren, &ow, &oh); logm("renderer: %s (flags %u), screen %dx%d", ri.name ? ri.name : "?", ri.flags, ow, oh); }
+  ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+  if (!ren) { logm("accelerated renderer failed (%s): trying any", SDL_GetError()); ren = SDL_CreateRenderer(win, -1, 0); }
+  if (!ren) { logm("SDL_CreateRenderer: %s", SDL_GetError()); return -1; }
+  SDL_RendererInfo ri; memset(&ri, 0, sizeof ri);
+  if (!SDL_GetRendererInfo(ren, &ri)) { int ow, oh; SDL_GetRendererOutputSize(ren, &ow, &oh); logm("renderer: %s (flags %u), screen %dx%d", ri.name ? ri.name : "?", ri.flags, ow, oh); }
+  return 0;
+}
+static int openMali(void) {                    // OpenGL ES without SDL: the same shader
+  if (egl_open(logm)) return -1;
+  if (crt_init()) { logm("the CRT shader didn't start (%s)", crt_error()); egl_close(); return -1; }
+  int ow, oh; fbout_size(&ow, &oh);
+  useGL = 1; outBy = OUT_EGL;
+  logm("renderer: OpenGL ES without SDL, the CRT shader (%s), screen %dx%d", crt_info(), ow, oh);
+  return 0;
+}
+static int openFb(void) {                      // no OpenGL: the CPU, straight into the framebuffer
+  if (fb_open(logm)) return -1;
+  int ow, oh; fbout_size(&ow, &oh);
+  outBy = OUT_FB;
+  logm("renderer: the framebuffer, without OpenGL, screen %dx%d", ow, oh);
+  return 0;
+}
+static int openScreen(int video, int windowed, int noGL) {
+  if (video == VID_AUTO || video == VID_SDL) {
+    if (!openSDL(windowed, noGL)) return 0;
+    // only where the framebuffer is the whole screen: on a desktop it would be drawn over (or behind) the desktop
+    const char *d = SDL_GetCurrentVideoDriver();
+    if (video == VID_SDL || !d || !strstr(d, "mali")) return -1;
+    if (win) { SDL_DestroyWindow(win); win = NULL; }
+    logm("no picture through SDL: the screen directly");
   }
+  if (video != VID_FB && !noGL && !openMali()) return 0;
+  if (video != VID_MALI && !openFb()) return 0;
+  logm("no way to the screen");
+  return -1;
+}
+
+int main(int argc, char **argv) {
+  pi_aplay_main(argc, argv);
+  const char *target = NULL, *logPath = NULL; int windowed = 0, oneThread = 0, noGL = 0, video = -1;
+  for (int i = 1; i < argc; i++) {
+    if (!strcmp(argv[i], "--log") && i + 1 < argc) logPath = argv[++i];
+    else if (!strcmp(argv[i], "--one-thread")) oneThread = 1;
+    else if (!strcmp(argv[i], "--saves") && i + 1 < argc) snprintf(savesOpt, sizeof savesOpt, "%s", argv[++i]);
+    else if (!strcmp(argv[i], "--window")) windowed = 1;
+    else if (!strcmp(argv[i], "--no-gl")) noGL = 1;
+    else if (!strcmp(argv[i], "--video") && i + 1 < argc) video = videoNamed(argv[++i]);
+    else if (!strcmp(argv[i], "--scale") && i + 1 < argc) { i++; scaleMode = !strcmp(argv[i], "integer") ? 1 : !strcmp(argv[i], "smooth") ? 2 : 0; scaleFromArgs = 1; }
+    else target = argv[i];
+  }
+  if (!target) { fprintf(stderr, "nexplay [--log file] [--saves dir] [--window] [--scale fit|integer|smooth] [--one-thread] [--no-gl] [--video auto|sdl|mali|fb] game.nex|folder\n"); return 1; }
+  if (logPath) logf_ = fopen(logPath, "a");      // (added to: the launcher writes what it knows first)
+  logm("nexplay: %s", target);
+  if (video < 0) video = videoFile();
+  if (loadSDL()) return 1;
+
+  SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+  SDL_SetHint("SDL_RENDER_SCALE_QUALITY", scaleMode == 2 ? "1" : "0");
+  if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0) {
+    logm("SDL_Init with sound failed (%s): trying without", SDL_GetError());
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0) { logm("SDL_Init: %s", SDL_GetError()); fprintf(stderr, "nexplay: %s\n", SDL_GetError()); return 1; }
+  }
+  logm("video driver: %s", SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
+  if (openScreen(video, windowed, noGL || getenv("NEXPLAY_NO_GL") != NULL)) return 1;
   loadSettings();
   logm("display: scanlines %s, scale %s, curve %s, noise %s", SCAN_NAME[scanlines], SCALE_NAME[scaleMode], CURVE_NAME[crtCurve], NOISE_NAME[rfNoise]);
   if (makeTexture()) return 1;
@@ -1112,7 +1188,9 @@ int main(int argc, char **argv) {
 
   struct stat st;
   if (!stat(target, &st) && S_ISDIR(st.st_mode)) { snprintf(gamesRoot, sizeof gamesRoot, "%s", target); menu(target); } else play(target);
-  logm(wantRestart ? "restarting (a new build, perhaps)" : "bye");
+  logm(wantRestart ? "restarting (a new build, perhaps)" : "bye"); logKeep();
+  if (outBy == OUT_EGL) egl_close(); else if (outBy == OUT_FB) fb_close();
+  if (outBy != OUT_SDL) { logm("the screen closed"); logKeep(); }
   SDL_Quit();
   return wantRestart ? 42 : 0;               // (42: nexplay-start.sh starts it again)
 }

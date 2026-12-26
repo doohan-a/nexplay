@@ -116,6 +116,19 @@ On Windows, `nexwin.exe` does the same through WSL (`nextpi-wsl.c`): the Pi's pr
 (`build.sh` puts it beside `nexwin.exe`), and the picture, sound and keys stay nexwin's. The program beside the `.nex` must
 be one built for a PC (x86-64 Linux), not the Pi's own. Its log is `nextpi-log.txt`, beside `nexwin.exe`.
 
+## If there's no picture on THESpectrum
+
+Consoles with later firmware have an SDL2 without OpenGL. There nexplay uses the console's Mali graphics library directly,
+and if that doesn't work, it draws without OpenGL (no curve or noise). It chooses by itself. To make it use one of them,
+put a text file `nexplay-video.txt` with one word in it in the stick's `nexplay` folder:
+
+- `mali`: the Mali library directly
+- `fb`: without OpenGL
+- `sdl`: only the way it has always worked
+
+Delete the file to have it choose again. If nexplay still won't start, `nexplay-log.txt` at the top of the stick says why:
+please put it in an [issue](https://github.com/doohan-a/nexplay/issues).
+
 ## On a Linux PC or board
 
 nexplay isn't tied to THESpectrum: it's an SDL2 program, so it runs on Debian, Ubuntu, Raspberry Pi OS and the like

@@ -258,8 +258,25 @@ static int copyFile(const char *from, const char *to) {     // (to /tmp, where i
   fclose(f); if (fclose(g)) bad = 1;
   return bad || chmod(to, 0755) ? -1 : 0;
 }
+// the system file a program not built whole ("dynamic") is started by, when it isn't here: without it, it can't run
+static int noLoader(const char *prog, char *out, size_t n) {
+  uint8_t h[64], p[56]; int bad = 0; FILE *f = fopen(prog, "rb"); if (!f) return 0;
+  if (fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "\177ELF", 4)) {
+    int w = h[4] == 2; uint64_t at = 0; memcpy(&at, h + (w ? 32 : 28), w ? 8 : 4);
+    int size = h[w ? 54 : 42] | h[w ? 55 : 43] << 8, count = h[w ? 56 : 44] | h[w ? 57 : 45] << 8;
+    for (int i = 0; i < count && size <= (int)sizeof p; i++) {
+      if (fseek(f, (long)(at + (uint64_t)i * size), SEEK_SET) || fread(p, 1, size, f) != (size_t)size) break;
+      uint32_t type; memcpy(&type, p, 4); if (type != 3) continue;      // (PT_INTERP)
+      uint64_t o = 0; memcpy(&o, p + (w ? 8 : 4), w ? 8 : 4);
+      memset(out, 0, n); if (fseek(f, (long)o, SEEK_SET) || !fread(out, 1, n - 1, f)) break;
+      bad = access(out, F_OK) != 0; break;
+    }
+  }
+  fclose(f); return bad;
+}
 int pi_start(const char *prog, const char *args, void (*log)(const char *)) {
   pi_stop(); say_ = log;
+  { char ld[128]; if (noLoader(prog, ld, sizeof ld)) { say("Pi: %s can't run here: it needs %s, which this system hasn't got (a static build of it would run)", prog, ld); return -1; } }
   snprintf(prog_, sizeof prog_, "%s", prog); snprintf(args_, sizeof args_, "%s", args);
   char to[300], self[900]; const char *sl = strrchr(prog, '/');
   mkdir(DIR_, 0755); snprintf(to, sizeof to, DIR_ "/%s", sl ? sl + 1 : prog);
@@ -282,7 +299,8 @@ void pi_stop(void) {
   for (;;) {
     pid_t c = child; if (c > 0) kill(c, SIGKILL);
     clock_gettime(CLOCK_REALTIME, &ts); ts.tv_nsec += 20000000; if (ts.tv_nsec >= 1000000000) { ts.tv_nsec -= 1000000000; ts.tv_sec++; }
-    if (!pthread_timedjoin_np(th, NULL, &ts)) break;
+    int e = pthread_timedjoin_np(th, NULL, &ts); if (!e) break;
+    if (e != ETIMEDOUT) { say("Pi: its thread: %s", strerror(e)); break; }
   }
   running = 0; close(sndR); close(sndW); sndR = sndW = -1;   // (its aplay ends: the pipe's gone)
 }

@@ -131,7 +131,7 @@ static void texParams(int filter, int wrap) {
 }
 
 int crt_init(void) {
-  void *lib = dlopen("libGLESv2.so.2", RTLD_NOW); if (!lib) lib = dlopen("libGLESv2.so", RTLD_NOW);
+  void *lib = dlopen("libGLESv2.so.2", RTLD_NOW); if (!lib) lib = dlopen("libGLESv2.so", RTLD_NOW); if (!lib) lib = dlopen("libMali.so", RTLD_NOW);
   if (!lib) { snprintf(err, sizeof err, "no libGLESv2 (%s)", dlerror()); return -1; }
 #define X(ret, name, args) name = (ret (*) args)dlsym(lib, #name); if (!name) { snprintf(err, sizeof err, "libGLESv2 has no %s", #name); return -1; }
   GL_FUNCS
