@@ -15,6 +15,7 @@
 #include "nextcore.h"
 #include "nextpi.h"
 #include "nextmp3.h"
+#include "esp.h"
 
 static HWND win;
 static BITMAPINFO bmi;
@@ -124,13 +125,14 @@ static int pickGame(void) {
   return 1;
 }
 static void speedFromKeys(void); static void speedTitle(void);
+static int wifiOff;                         // ("wifi = off" in the .keys file)
 static int speedSet = -1;                   // the CPU speed forced (F3, or the .keys line): -1 the game's own
 static void piLog(const char *l) {           // (the Pi's program, if the game has one: its log, beside nexwin.exe)
   char p[MAX_PATH + 16]; GetModuleFileNameA(NULL, p, MAX_PATH); char *sl = strrchr(p, '\\'); strcpy(sl ? sl + 1 : p, "nextpi-log.txt");
   FILE *f = fopen(p, "a"); if (f) { fputs(l, f); fputc(10, f); fclose(f); }
 }
 static int loadGame(void) {
-  pi_stop(); mp3_stop();
+  pi_stop(); mp3_stop(); esp_stop();
   char saves[MAX_PATH + 16]; snprintf(saves, sizeof saves, "%s", gamePath);
   char *sl = strrchr(saves, '\\'), *fs = strrchr(saves, '/'); if (fs > sl) sl = fs;
   if (sl) strcpy(sl + 1, "saves"); else strcpy(saves, "saves");
@@ -145,7 +147,7 @@ static int loadGame(void) {
     char *up = strrchr(folder, '\\'), *up2 = strrchr(folder, '/'); if (up2 > up) up = up2;          //  above the image's, the games)
     if (up) *up = 0; else snprintf(folder, sizeof folder, "..");
     if (nx_load_rom(rom) || nx_boot_os(mmc, gamePath, 1, folder)) { MessageBoxA(win, gamePath, "nexwin: NextZXOS needs enNextZX.rom and enNxtmmc.rom beside the card image", MB_ICONERROR); return 0; }
-    speedFromKeys(); nx_set_speed(speedSet); speedTitle();
+    speedFromKeys(); nx_set_speed(speedSet); speedTitle(); if (!wifiOff) esp_start(NULL);
     return 1;
   }
   { // the ROM: %NEXT_ROM%, 48.rom beside nexwin.exe, or beside the game
@@ -156,7 +158,7 @@ static int loadGame(void) {
   }
   if (nx_load_file(gamePath, saves)) { MessageBoxA(win, gamePath, "nexwin: not a .nex (or it can't be read)", MB_ICONERROR); return 0; }
   const char *base = strrchr(gamePath, '\\'); base = base ? base + 1 : gamePath;
-  (void)base; speedFromKeys(); nx_set_speed(speedSet); speedTitle();   // (the title: the game and its CPU speed)
+  (void)base; speedFromKeys(); nx_set_speed(speedSet); speedTitle(); if (!wifiOff) esp_start(NULL);   // (the title: the game and its CPU speed)
   { char prog[MAX_PATH + 16]; if (pi_find(gamePath, prog, sizeof prog)) pi_start(prog, "spiserve", piLog); }
   return 1;
 }
@@ -179,7 +181,7 @@ static void speedTitle(void) {
 static void speedFromKeys(void) {           // "speed = 14" in game.keys beside the game
   char path[MAX_PATH + 8]; snprintf(path, sizeof path, "%s", gamePath);
   char *dot = strrchr(path, '.'); if (dot) strcpy(dot, ".keys"); else strcat(path, ".keys");
-  speedSet = -1;
+  speedSet = -1; wifiOff = 0;
   FILE *fp = fopen(path, "r"); if (!fp) return;
   char ln[256];
   while (fgets(ln, sizeof ln, fp)) {
@@ -187,6 +189,7 @@ static void speedFromKeys(void) {           // "speed = 14" in game.keys beside 
     char *eq = strchr(ln, '='); if (!eq) continue; *eq = 0;
     char k[64] = "", v[64] = ""; sscanf(ln, " %63s", k); sscanf(eq + 1, " %63s", v);
     if (!_stricmp(k, "speed")) speedSet = speedByName(v);
+    if (!_stricmp(k, "wifi")) wifiOff = !_stricmp(v, "off") || !_stricmp(v, "none");   // (no ESP-01: esp.c)
   }
   fclose(fp);
 }
@@ -275,7 +278,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     if (ran) render(); else Sleep(1);
   }
 done:
-  pi_stop(); mp3_stop();
+  pi_stop(); mp3_stop(); esp_stop();
   timeEndPeriod(1);
   if (wo) { waveOutReset(wo); waveOutClose(wo); }
   return 0;

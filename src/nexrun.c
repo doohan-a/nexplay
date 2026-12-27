@@ -8,6 +8,7 @@
 // taps a key (held 6 frames, then 6 more), "K:key" holds it, "U:key" lets it go.
 #include "nextcore.h"
 #include "nextpi.h"
+#include "esp.h"
 #include "vfat.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +44,7 @@ static int pi;                             // (the Pi's program is running: a fr
 static double now(void);
 static void piLog(const char *l) { fprintf(stderr, "[frame %d] %s\n", frameNo, l); }
 static void oneFrame(void) {
-  if (pi) { static double due; double n = now(); if (due < n - 0.1) due = n; while (now() < due) { struct timespec ts = { 0, 500000 }; nanosleep(&ts, NULL); } due += 0.02; }
+  if (pi || esp_online()) { static double due; double n = now(); if (due < n - 0.1) due = n; while (now() < due) { struct timespec ts = { 0, 500000 }; nanosleep(&ts, NULL); } due += 0.02; }
   nx_frame(); frameNo++;
   static float snd[882];
   if (wav) {
@@ -162,6 +163,7 @@ int main(int argc, char **argv) {
   }
   int bad = strcmp(argv[1], "trace") || getenv("NEXRUN_FILE") ? nx_load_file(argv[2], NULL) : nx_load(nex, len, NULL);
   if (bad) { fprintf(stderr, "nexrun: %s isn't a .nex\n", argv[2]); return 1; }
+  if (!getenv("NEXRUN_NOWIFI")) { esp_start(piLog); atexit(esp_stop); }   // (the ESP-01, on this machine's network; NEXRUN_NOWIFI=1: none)
   // (NEXRUN_PI=program: the Raspberry Pi's, run with "spiserve", on Linux)
   if (getenv("NEXRUN_PI")) { pi = !pi_start(getenv("NEXRUN_PI"), "spiserve", piLog); atexit(pi_stop); }
   if (!strcmp(argv[1], "trace")) { tracing = 1; steps(argv[3]); return 0; }

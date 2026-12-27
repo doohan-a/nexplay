@@ -96,6 +96,7 @@ static uint32_t sideFx, epoch;             // (port reads and writes with an eff
                                            // the copper, the CTC, an interrupt. See idleLoop)
 static uint32_t wN, wA[64]; static uint8_t wV[64];   // (the last 64 writes, memory and the nextreg select port: see idleLoop)
 static inline void wr(uint16_t a, uint8_t v) { wA[wN & 63] = a; wV[wN & 63] = v; wN++; if (ovl && a < 0xC000 && wrOvl(a, v)) return; int p = mmu[a >> 13]; if (p < 224) ram[(p << 13) | (a & 0x1FFF)] = v; }
+static const nx_wifi_t *wifi;               // (what's on UART 0)
 static uint8_t inp(uint16_t port);
 static void outp(uint16_t port, uint8_t v);
 static void nextreg(int r, uint8_t v);
@@ -886,6 +887,7 @@ static void nextreg(int r, uint8_t v) {
     case 0x03: if ((v & 7) == 7) cfgMode = 1; else if (v & 7) cfgMode = 0; ovlUpdate(); break;
     case 0x02:
       if (dbg && (v & 4)) { static int nr; if (nr++ < 40) DBG("nextreg 02 = %02X (was %02X), DivMMC %s, at %04X", v, old, divAuto ? "paged in: NMI refused" : "out", pc); }
+      if (!(v & 0x80) && (old & 0x80) && wifi) wifi->restart();         // (bit 7: the ESP held in reset, then let go)
       if ((v & 4) && !(old & 4)) { if (divAuto) reg[2] &= ~4; else nmiWant = 1; }
       break;   // a DivMMC NMI, by software (bit 2, as it rises)
     case 0x60: copper[copIdx] = v; copIdx = (copIdx + 1) & 0x7FF; copDirty = 1; break;               // the copper's program, a byte at a time
@@ -1072,6 +1074,53 @@ static void piByte(uint8_t v) {
   if (!piLnReady) { memcpy(piLn, piBuf, sizeof piLn); __sync_synchronize(); piLnReady = 1; }
 }
 int nx_pi_line(char *out, size_t n) { if (!piLnReady) return 0; snprintf(out, n, "%s", piLn); __sync_synchronize(); piLnReady = 0; return 1; }
+// UART 0, the ESP-01's: 512 bytes in and 64 out, a byte each 10 bits' time (8N1) at the speed the prescaler sets. What
+// comes with 512 waiting is lost, as on the Next; at a speed not the ESP's own (within 5%), what's heard is rubbish.
+// (Not emulated: its interrupts, nextreg 0xC6, and its flow control and framing, port 0x163B.)
+static struct { uint8_t in[512], out[64]; unsigned inI, inO, outI, outO; int64_t inT, outT, msT; int presc, lost, frame; } u0;
+static int uPresc1, uFrame1;               // (the Pi's UART's settings: kept, to be read back)
+void nx_wifi(const nx_wifi_t *dev) { wifi = dev; memset(&u0, 0, sizeof u0); u0.presc = 243; u0.frame = 0x18; u0.inT = u0.msT = t; }   // (115200 baud, as NextZXOS leaves it)
+static int uartClash(void) {               // are the two ends at different speeds?
+  static const int F[8] = { 28000000, 28571429, 29464286, 30000000, 31000000, 32000000, 33000000, 27000000 };
+  int64_t mine = F[reg[0x11] & 7] / (u0.presc ? u0.presc : 1), its = wifi->speed(), d = mine > its ? mine - its : its - mine;
+  return d * 20 > its;
+}
+// (nx_debug, with NEXRUN_UARTLOG set: what goes each way, a line at a time, with the Next's own time)
+static void uartLog(int in, uint8_t v) {
+  static int on = -1; static char ln[2][200]; static int n[2]; if (on < 0) on = getenv("NEXRUN_UARTLOG") != NULL;
+  if (!on) return;
+  if (v >= 32 && v < 127) ln[in][n[in]++] = (char)v; else n[in] += snprintf(ln[in] + n[in], 8, v == 13 ? "\\r" : v == 10 ? "\\n" : "<%02X>", v);
+  if (v == 10 || n[in] > 180) { ln[in][n[in]] = 0; n[in] = 0; DBG("%9.2f ms  %s  %s", (double)t / 28000, in ? "ESP -> Next" : "Next -> ESP", ln[in]); }
+}
+static void uartRun(void) {                // up to now: at each line, and when the program looks
+  if (!wifi) return;
+  int64_t bt = (u0.presc > 8 ? u0.presc : 8) * 10;
+  while (u0.outI != u0.outO && u0.outT <= t) { uint8_t v = u0.out[u0.outO++ & 63]; if (dbg) uartLog(0, v); wifi->put(uartClash() ? v ^ 0xA5 : v); u0.outT += bt; }
+  while (u0.msT <= t) { wifi->tick(); u0.msT += 28000; }
+  while (u0.inT <= t) {
+    int v = wifi->get(); if (v < 0) { u0.inT = t; break; }
+    if (uartClash()) v ^= 0xA5;
+    if (dbg) uartLog(1, (uint8_t)v);
+    if (u0.inI - u0.inO < 512) u0.in[u0.inI++ & 511] = (uint8_t)v; else { if (!u0.lost) DBG("the ESP's UART: a byte lost (512 waiting, not read)"); u0.lost = 1; }
+    u0.inT += bt;
+  }
+}
+static uint8_t uartStatus(void) {
+  if (uartSel || !wifi) return 0x10;       // (nothing come in, its way out empty)
+  uartRun();
+  unsigned in = u0.inI - u0.inO, out = u0.outI - u0.outO;
+  uint8_t v = (in ? 1 : 0) | (out >= 64 ? 2 : 0) | (u0.lost ? 4 : 0) | (in >= 384 ? 8 : 0) | (out ? 0 : 0x10);
+  u0.lost = 0; return v;
+}
+static uint8_t uartIn(void) { if (uartSel || !wifi) return 0; uartRun(); return u0.inI != u0.inO ? u0.in[u0.inO++ & 511] : 0; }
+static void uartOut(uint8_t v) {
+  if (!wifi) return;
+  uartRun();
+  if (u0.outI - u0.outO >= 64) return;     // (full: lost)
+  if (u0.outI == u0.outO) u0.outT = t + (u0.presc > 8 ? u0.presc : 8) * 10;
+  u0.out[u0.outI++ & 63] = v;
+}
+static void uartSpeed(int mask, int v) { int *p = uartSel ? &uPresc1 : &u0.presc; uartRun(); *p = (*p & ~mask) | v; }
 // The SPI slave of the KS2's and KS3's cores (pi_debug_control): the Pi reads and writes the Next's memory and nextregs
 // through it while the Z80 runs. It is on with nextreg 0xA0 bit 1. One call is one transaction, chip select low from its
 // first byte to its last; the answers come as many bytes late as the hardware's. Called from another thread, and, as on
@@ -1128,8 +1177,10 @@ static uint8_t inp(uint16_t port) {
   if (port == 0xFFFD || (lo == 0xFD && (port & 0xC002) == 0xC000)) return ay[ayChipN].r[ay[ayChipN].sel];
   if (port == 0x123B) return (l2port & ~2) | (l2on << 1);
   if (lo == 0xE3) return divE3;
-  if (port == 0x133B) return 0x10;         // (the UART: nothing come in, its way out empty)
-  if (port == 0x143B || port == 0x153B || port == 0x163B) return port == 0x153B ? uartSel : 0;
+  if (port == 0x133B) return uartStatus();
+  if (port == 0x143B) return uartIn();
+  if (port == 0x153B) return uartSel | (((uartSel ? uPresc1 : u0.presc) >> 14) & 7);
+  if (port == 0x163B) return uartSel ? uFrame1 : u0.frame;
   if (dbg && once(seenIn, port)) DBG("IN from port %04X: not emulated (0xFF), at %04X", port, pc);
   return 0xFF;
 }
@@ -1148,9 +1199,10 @@ static void outp(uint16_t port, uint8_t v) {
   if (lo == 0xE3) { divE3 = v | (divE3 & 0x40); ovlUpdate(); return; }   // (MAPRAM, once on, stays on)
   if (lo == 0xFF) { pFF = v; reg[0x69] = (reg[0x69] & 0xC0) | (v & 0x3F); return; }   // (Timex's screen modes: NextZXOS's 64/85 columns)
   if ((port & 0xF8FF) == 0x183B) { ctcWrite((port >> 8) & 7, v); return; }
-  if (port == 0x153B) { uartSel = v & 0x40; return; }       // (bit 6: the Pi's UART, else the WiFi's)
-  if (port == 0x143B || port == 0x163B) return;              // (its speed and framing)
-  if (port == 0x133B) { if (uartSel) piByte(v); return; }
+  if (port == 0x153B) { uartSel = v & 0x40; if (v & 0x10) uartSpeed(7 << 14, (v & 7) << 14); return; }   // (bit 6: the Pi's UART, else the ESP's; bit 4: the prescaler's top 3 bits)
+  if (port == 0x143B) { if (v & 0x80) uartSpeed(0x7F << 7, (v & 0x7F) << 7); else uartSpeed(0x7F, v); return; }
+  if (port == 0x163B) { if (uartSel) uFrame1 = v & 0x7F; else { if (v & 0x80) u0.inO = u0.inI, u0.outO = u0.outI; u0.frame = v & 0x7F; } return; }   // (bit 7: its buffers emptied)
+  if (port == 0x133B) { if (uartSel) piByte(v); else uartOut(v); return; }
   if (lo == 0xFE) { border = v & 7; if (((v >> 4) & 1) != beep) { beep = (v >> 4) & 1; dacWrite(0, 0); } return; }   // (bit 4: the beeper)
   if (reg[0x08] & 8) {                     // the four 8-bit DACs (nextreg 0x08 bit 3): Soundrive's ports, Specdrum's, Covox's
     int m = 0;
@@ -1628,6 +1680,7 @@ int nx_load(const uint8_t *nex, size_t len, const char *savedir) {
   memcpy(clipL2, cl2, sizeof cl2); memcpy(clipSpr, csp, sizeof csp); memcpy(clipUla, cul, sizeof cul); memcpy(clipTm, ctm, sizeof ctm);
   clipIL2 = clipISpr = clipIUla = clipITm = 0; clipL2Set = 0;
   l2on = 0; sprN = sprB = patA = sprNR = 0; memset(spr, 0, sizeof spr); memset(pat, 0, sizeof pat);
+  nx_wifi(NULL); uPresc1 = 243; uFrame1 = 0x18;
   uartSel = piN = 0; piLnReady = 0; piQOut = piQIn;
   memset(keys, 0xFF, sizeof keys); mouseX = mouseY = 0; mouseB = 0xFF; mAccX = mAccY = 0; mWant = mUsed = 0; memset(mHold, 0, sizeof mHold); joy = 0;
   ay_reset(); memset(dac, 0x80, sizeof dac); dacUsed = dacN = beep = 0; dacLevel = dacAtStart = 0;
@@ -2233,6 +2286,7 @@ void nx_frame(void) {
     if (line == snapLine) nx_snapshot(atLine);
     if (copMode == 3 && line == 0) { copPC = 0; copT = t; copSchedule(); }   // (mode 3: from the start each frame)
     if (piQIn != piQOut) piRegs();
+    uartRun();
     z80_run(LINE_T);
     lineR70[line] = reg[0x70];           // (as the line ends: what it was drawn with, near enough)
   }

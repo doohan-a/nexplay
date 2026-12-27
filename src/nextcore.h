@@ -67,6 +67,11 @@ uint8_t nx_reg(int r);                               // (a nextreg, as a read of
 // Pi's shell down the UART, if there's one (call it from the emulation's thread)
 void nx_spi_slave(const uint8_t *tx, uint8_t *rx, size_t n);
 int nx_pi_line(char *out, size_t n);
+// What's on UART 0, the ESP-01's (esp.c is one; NULL: nothing, as nx_load leaves it). put: a byte from the program; get:
+// the next one for it, or -1; speed: the baud rate it has now; tick: each millisecond of the Next's time; restart: its
+// reset line was let go. All called as the emulation runs, on its thread.
+typedef struct { void (*put)(uint8_t c); int (*get)(void); int (*speed)(void); void (*tick)(void); void (*restart)(void); } nx_wifi_t;
+void nx_wifi(const nx_wifi_t *dev);
 // a log of the first time a game uses something not emulated (a port, a Next register, an esxDOS call, the ROM);
 // NULL to stop. Call before nx_load to see the .nex's header too.
 void nx_debug(FILE *f);

@@ -89,6 +89,7 @@ joy_button1 = x
 # (a game played with Q A O P and SPACE: joy_up = q, joy_down = a, joy_left = o, joy_right = p, joy_button0 = space)
 quit = f10               # another key for the pause menu (as Home)
 pi = rainspi spiserve    # the Raspberry Pi's program and its arguments (below), or none
+wifi = off               # no WiFi for this game (below)
 speed = 3.5              # the CPU at 3.5, 7, 14 or 28 MHz whatever the game asks for (a game made for 3.5 MHz that runs too fast)
 ```
 
@@ -115,6 +116,19 @@ program built for that PC.
 On Windows, `nexwin.exe` does the same through WSL (`nextpi-wsl.c`): the Pi's program runs there, under `nextpi-wsl`
 (`build.sh` puts it beside `nexwin.exe`), and the picture, sound and keys stay nexwin's. The program beside the `.nex` must
 be one built for a PC (x86-64 Linux), not the Pi's own. Its log is `nextpi-log.txt`, beside `nexwin.exe`.
+
+## WiFi
+
+A program that uses the Next's WiFi (its ESP-01, by AT commands down the UART) gets this machine's own network
+connection, whatever it is: TCP and UDP, up to five connections. There is nothing to set up. It says it has joined a network
+called `nexplay`, and any name and password a program gives it will do. `127.0.0.1` is this machine, so a server under
+test can run beside nexplay.
+
+A game can so reach what this machine can, the internet and the home network, as on a real Next: `wifi = off` in its
+`.keys` file stops it. A THESpectrum has no network of its own, so there a program finds the ESP, but can't connect.
+
+What it hasn't: SSL, being a server, the ESP's own access point, and the UART's interrupts and flow control. It is there for
+a program that talks to the ESP itself. NextZXOS's own network commands haven't been tried.
 
 ## If there's no picture on THESpectrum
 

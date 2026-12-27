@@ -20,6 +20,7 @@
 #include "nextcore.h"
 #include "nextpi.h"
 #include "nextmp3.h"
+#include "esp.h"
 #include "crt.h"
 #include "fbout.h"
 #include "stick.h"
@@ -258,8 +259,9 @@ static int speedByName(const char *v) {      // "3.5", "7", "14", "28" (MHz): 0-
   return -1;
 }
 static char piOpt[256];                      // "pi = program arguments", or "pi = none"
+static int espOff;                         // ("wifi = off" in the .keys file)
 static void loadConfig(const char *nexPath) {
-  piOpt[0] = 0;
+  piOpt[0] = 0; espOff = 0;
   char path[1024]; snprintf(path, sizeof path, "%s", nexPath);
   char *dot = strrchr(path, '.'); if (dot) strcpy(dot, ".keys"); else strcat(path, ".keys");    // (.cfg: a game may have its own)
   FILE *fp = fopen(path, "r"); if (!fp) return;
@@ -273,6 +275,7 @@ static void loadConfig(const char *nexPath) {
     while (isspace((unsigned char)*v)) v++; for (char *e = v + strlen(v); e > v && isspace((unsigned char)e[-1]); ) *--e = 0;
     binding_t b; int ok = 0;
     if (!strcasecmp(k, "pi")) { snprintf(piOpt, sizeof piOpt, "%s", v); ok = 1; }     // (the Raspberry Pi's program: piStart)
+    else if (!strcasecmp(k, "wifi")) { if (!strcasecmp(v, "off") || !strcasecmp(v, "none")) { espOff = 1; ok = 1; } else ok = !strcasecmp(v, "on"); }   // (the ESP-01: esp.c)
     else if (!strcasecmp(k, "quit")) { int sc = scByName(v); if (sc >= 0) { quitKey[sc] = 1; ok = 1; } }
     else if (!strcasecmp(k, "speed")) { nx_set_speed(speedByName(v)); logm("speed: %s", v); ok = 1; }   // (the CPU: 3.5, 7, 14, 28, game)
     else if (!strncasecmp(k, "joy_", 4)) {
@@ -922,6 +925,7 @@ static int play(const char *nexPath) {
   logm("playing %s (saves in %s)", nexPath, saves);
   if (audioDev) { SDL_LockAudioDevice(audioDev); rIn = rOut = 0; SDL_UnlockAudioDevice(audioDev); owedSamples = 0; }
   if (!isImg(nexPath)) piStart(nexPath);
+  if (espOff) logm("WiFi: off (its .keys file)"); else esp_start(piLog);
   if (threaded) screenToThread();
   logKeep();
 
@@ -1027,7 +1031,7 @@ static int play(const char *nexPath) {
   }
 done:
   logm("leaving the game"); logKeep();       // (each step said, and kept: if one hangs, the log says which)
-  pi_stop(); mp3_stop(); keepWatch(NULL);
+  pi_stop(); mp3_stop(); esp_stop(); keepWatch(NULL);
   logm("left: the Pi's program and sound stopped"); logKeep();
   if (threaded) renderIdle();
   releaseAll();

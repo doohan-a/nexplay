@@ -8,6 +8,7 @@
 | `src/fbout.c` | The screen without SDL's window, for a console whose SDL2 has no OpenGL (THESpectrum's later firmware, video driver `malifb`): OpenGL ES through the Mali library's own EGL, or the CPU into `/dev/fb0`. `--video mali` or `--video fb` (or that word in `nexplay-video.txt` beside nexplay) tries one on any console. |
 | `src/stick.c` | THESpectrum's USB stick, if it drops out while nexplay runs: mounted again when it's back, and what the kernel said about it kept in `nexplay-usb.txt` at the top of the stick. |
 | `src/nextpi.c`, `.h` | The Next's Raspberry Pi: runs a Pi program on another of this machine's cores (Linux only). |
+| `src/esp.c`, `.h` | The Next's ESP-01 (its WiFi): the AT commands, on this machine's network. |
 | `src/nextpi-wsl.c` | The same for `nexwin`, with the Pi's program in WSL. |
 | `src/nextmp3.c`, `.h` | The MP3s a game has the Pi play. |
 | `src/nexrun.c` | No window: `trace`, `shot` (PPM screenshots), `bench` and `boot` (NextZXOS). |
@@ -42,6 +43,10 @@ build/nexrun trace game.nex "300,k:space,200" > a.txt            # a line a fram
 ```
 
 Steps: a number runs that many frames, `s:name` saves a screenshot, `k:key` taps a key, `K:key` holds it, `U:key` lets go.
+
+A program that uses the ESP-01 reaches this machine's network from `nexrun` too, and while it has a connection the frames
+go by the clock (`NEXRUN_NOWIFI=1`: no ESP). `NEXRUN_DEBUG=1 NEXRUN_UARTLOG=1` prints what goes each way down the UART, a
+line at a time, with the Next's own time in milliseconds: the place to look when a program gives up too soon.
 
 `tools/crtshot.c` draws a screenshot through the CRT shader, on Linux or WSL: the pictures in these guides were made
 with it.
