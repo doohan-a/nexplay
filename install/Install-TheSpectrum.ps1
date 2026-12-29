@@ -1,5 +1,5 @@
 # nexplay on THESpectrum: puts nexplay's boot script (S97nexplay) on the console's NAND, from a stock console, with no
-# PCUAE. The console is started in FEL mode (its FEL button held at power on, the PC on its USB-A socket); sunxi-fel
+# PCUAE. The console is started in FEL mode (its FEL button held as it gets power, the PC on its USB-A socket); sunxi-fel
 # loads a small rescue system into its RAM (THESpectrum's own kernel and boot ramdisk, with a root shell over USB
 # serial in place of the system); through that shell this script mounts the console's system partition, adds the one
 # file (or takes it away: -Uninstall) and checks it. Nothing else on the console changes. See README.md beside it.
@@ -31,6 +31,20 @@ if (-not (Test-Path $s97)) { throw "S97nexplay not found (console\S97nexplay, or
 function Say([string]$t, [string]$c = 'White') { Write-Host $t -ForegroundColor $c }
 function Step([string]$t) { Write-Host ''; Write-Host "== $t" -ForegroundColor Cyan }
 function UsbComPorts { @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.Name -match '\((COM\d+)\)' -and $_.PNPDeviceID -like 'USB\*' } | ForEach-Object { [regex]::Match($_.Name, 'COM\d+').Value }) }
+function UsbDevices { @(Get-CimInstance Win32_PnPEntity | Where-Object { $_.PNPDeviceID -like 'USB\*' }) }
+# Zadig, which installs USB drivers: the one beside this script, or downloaded if the answer's yes; then waited for
+function RunZadig {
+  $zadig = Get-ChildItem -Path (Join-Path $here 'zadig*.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $zadig -and (Read-Host '  Download Zadig from github.com/pbatard/libwdi now? (y/n)') -match '^y') {
+    $rel = Invoke-RestMethod 'https://api.github.com/repos/pbatard/libwdi/releases/latest' -UseBasicParsing
+    $asset = $rel.assets | Where-Object { $_.name -match '^zadig-[\d.]+\.exe$' } | Select-Object -First 1
+    if (-not $asset) { throw 'no Zadig in libwdi''s latest release: get it from https://zadig.akeo.ie' }
+    $zp = Join-Path $here $asset.name
+    Invoke-WebRequest $asset.browser_download_url -OutFile $zp -UseBasicParsing
+    Say "  $($asset.name) ($([int]((Get-Item $zp).Length / 1KB)) KB)"; $zadig = Get-Item $zp
+  }
+  if ($zadig) { Say '  Starting Zadig: install the driver, close it, and this goes on by itself.'; Start-Process $zadig.FullName -Wait }
+}
 
 # ---------------------------------------------------------------------------------------------------------------------
 # 1. FEL: the rescue system into the console's RAM
@@ -55,31 +69,27 @@ if (-not $SkipFel -and -not $TestShell) {
 
   Step 'Looking for the console in FEL mode'
   $before = UsbComPorts
-  $found = $false; $driverSaid = $false
-  for ($i = 0; $i -lt 60 -and -not $found; $i++) {
+  $devBefore = @(UsbDevices | ForEach-Object { $_.PNPDeviceID })
+  $felId = 'USB\VID_1F3A&PID_EFE8*'
+  $found = $false; $driverSaid = $false; $seen = 0
+  for ($i = 0; $i -lt 150 -and -not $found; $i++) {
     $l = (cmd /c "`"$fel`" ver 2>&1" | Out-String).Trim()           # (through cmd: PowerShell 5 makes stderr errors)
     if ($LASTEXITCODE -eq 0 -and $l -match 'AWUSBFEX') { $found = $true; Say "  $l" Green; break }
     if ($i -eq 0) {
-      Say '  Not found yet. With the console off and its case open: a USB-A to USB-A cable from the PC to its USB socket next'
-      Say '  to HDMI; then hold its FEL button, plug its power in (USB-C), and keep holding for 5 seconds. Waiting up to 2'
-      Say '  minutes...'
+      Say '  Not found yet. With the console off, its case open and nothing plugged in: press its FEL button and hold it; plug'
+      Say '  the USB-A to USB-A cable from the PC into its USB socket next to HDMI, then its power (USB-C); and keep holding for'
+      Say '  5 seconds more. Waiting up to 5 minutes...'
     }
-    if (-not $driverSaid -and $l -match 'ERROR -12|not supported|LIBUSB_ERROR|access') {
-      # the console is there, but Windows has no driver for FEL mode yet: Zadig puts WinUSB on it (once)
+    $there = @(UsbDevices | Where-Object { $_.PNPDeviceID -like $felId }).Count
+    $seen = if ($there) { $seen + 1 } else { 0 }
+    if (-not $driverSaid -and ($l -match 'ERROR -12|not supported|LIBUSB_ERROR|access' -or $seen -ge 3)) {
+      # the console is there, but Windows has no driver for FEL mode yet: Zadig puts WinUSB on it (once). (Whatever
+      # sunxi-fel says of it: with some drivers it only says it found nothing)
       $driverSaid = $true
       Say "  ($l)" DarkGray
       Say '  The console is there but Windows has no driver for it yet. Zadig (from its author''s GitHub releases) installs' Yellow
       Say '  one: in Zadig choose Options > List All Devices, pick the device with USB ID 1F3A EFE8, WinUSB, Install Driver.' Yellow
-      $zadig = Get-ChildItem -Path (Join-Path $here 'zadig*.exe') -ErrorAction SilentlyContinue | Select-Object -First 1
-      if (-not $zadig -and (Read-Host '  Download Zadig from github.com/pbatard/libwdi now? (y/n)') -match '^y') {
-        $rel = Invoke-RestMethod 'https://api.github.com/repos/pbatard/libwdi/releases/latest' -UseBasicParsing
-        $asset = $rel.assets | Where-Object { $_.name -match '^zadig-[\d.]+\.exe$' } | Select-Object -First 1
-        if (-not $asset) { throw 'no Zadig in libwdi''s latest release: get it from https://zadig.akeo.ie' }
-        $zp = Join-Path $here $asset.name
-        Invoke-WebRequest $asset.browser_download_url -OutFile $zp -UseBasicParsing
-        Say "  $($asset.name) ($([int]((Get-Item $zp).Length / 1KB)) KB)"; $zadig = Get-Item $zp
-      }
-      if ($zadig) { Say '  Starting Zadig: install the driver, close it, and this goes on by itself.'; Start-Process $zadig.FullName -Wait }
+      RunZadig
     }
     Start-Sleep 2
   }
@@ -90,15 +100,32 @@ if (-not $SkipFel -and -not $TestShell) {
   Start-Sleep 1
   & $fel -v -p write 0x4a000000 $uboot write 0x40007800 $rescue; if ($LASTEXITCODE) { throw 'sunxi-fel: writing u-boot and the rescue system failed' }
   & $fel -v -p exec 0x4a000000; if ($LASTEXITCODE) { throw 'sunxi-fel: starting u-boot failed' }
-  Step 'Waiting for the rescue system''s USB serial port (up to 2 minutes)'
+  Step 'Waiting for the rescue system''s USB serial port (up to 5 minutes)'
   if ($rescue -like '*C64Maxi*') { Say '  Windows may also show two new drives and offer to format them: click CANCEL. Never format them.' Yellow }
   if (-not $Port) {
-    for ($i = 0; $i -lt 60 -and -not $Port; $i++) {
+    $driverSaid = $false; $seen = 0
+    for ($i = 0; $i -lt 150 -and -not $Port; $i++) {
       Start-Sleep 2
       $new = @(UsbComPorts | Where-Object { $before -notcontains $_ })
-      if ($new.Count) { $Port = $new[0] }
+      if ($new.Count) { $Port = $new[0]; break }
+      # a new device that Windows can't start, and still can't after a while: it found no driver for the port by itself
+      $bad = @(UsbDevices | Where-Object { $_.ConfigManagerErrorCode -and $devBefore -notcontains $_.PNPDeviceID -and $_.PNPDeviceID -notlike $felId })
+      $seen = if ($bad.Count) { $seen + 1 } else { 0 }
+      if (-not $driverSaid -and $seen -ge 6) {
+        $driverSaid = $true
+        Say '  The rescue system is running, but Windows has no driver for its serial port:' Yellow
+        foreach ($d in $bad) { Say "    $($d.Name)   USB ID $([regex]::Replace($d.PNPDeviceID, '^USB\\VID_(\w{4})&PID_(\w{4})(?:.*?MI_(\w\w))?.*$', { param($m) $m.Groups[1].Value + ' ' + $m.Groups[2].Value + $(if ($m.Groups[3].Success) { ' (Interface ' + [Convert]::ToInt32($m.Groups[3].Value, 16) + ')' }) }))" Yellow }
+        Say '  Zadig can install one: choose Options > List All Devices, pick the device with that USB ID, press the small arrows' Yellow
+        Say '  until the box beside them says "USB Serial (CDC)", then Install Driver. Leave the console on meanwhile.' Yellow
+        RunZadig
+      }
     }
-    if (-not $Port) { throw 'the rescue system''s serial port didn''t appear (look in Device Manager, Ports)' }
+    if (-not $Port) {
+      Say '  No serial port appeared. While the console is still on, look in Device Manager: under "Ports (COM & LPT)" for a USB' Yellow
+      Say '  serial port, or under "Other devices" for one with no driver (see "If something goes wrong" in README.md). Once it' Yellow
+      Say "  has a COM number, go on from here with: Install-TheSpectrum.ps1 -SkipFel -Port COMn$(if ($Uninstall) { ' -Uninstall' })" Yellow
+      throw 'the rescue system''s serial port didn''t appear'
+    }
   }
   Say "  $Port" Green
   Start-Sleep 3

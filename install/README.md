@@ -30,7 +30,7 @@ This only exists because **PCUAE** (Project Carousel USB Anniversary Edition) by
 **TheC64 community**'s FEL-mode rescue boot, showed that these consoles could be opened up, started in FEL mode and
 given a boot script of their own. The H3 boot parts (`fes1.fex`, `u-boot.fex`) and the rescue system are TheC64
 community's builds, as PCUAE packages them; `sunxi-fel` is [linux-sunxi](https://linux-sunxi.org)'s. Thank you all. (`fel\THIRD-PARTY.txt`
-says what each part is and where it comes from.)
+says what each part is and where it comes from.) And to **apewo**, whose notes improved the FEL and driver steps below.
 
 ## What you need
 
@@ -87,13 +87,19 @@ on the stick under its old name.
 
    <img src="images/fel-button-close-up.jpg" width="400" alt="The FEL button close up, just left of the screw in the board's corner">
 
-5. Plug the USB-A to USB-A cable into the PC, and into the console's USB socket **next to the TV (HDMI) socket**. The other
-   three USB sockets don't work for this.
+5. Plug one end of the USB-A to USB-A cable into the PC, and have the console's power (USB-C, 5V DC) ready. Don't connect
+   either to the console yet: **the USB-A cable alone can power it**, and FEL mode only starts if the button is already
+   down when the power arrives.
+
+6. **Press the FEL button and hold it down.** Still holding it:
+   - plug the USB-A cable into the console's USB socket **next to the TV (HDMI) socket** (the other three USB sockets don't
+     work for this);
+   - straight after, plug in its power, so it doesn't have to run from the PC alone;
+   - keep holding for about 5 seconds more, then let go.
 
    <img src="images/cable-socket.jpg" width="700" alt="The back of the console, with an arrow to the USB socket on its own, just left of the TV socket">
 
-6. Hold the FEL button down, switch the console's power on (plug in its USB-C cable, at 5V DC), and keep holding for about
-   5 seconds. The console is now in FEL mode (the screen stays black). Leave both cables in.
+The console is now in FEL mode (the screen stays black). Leave both cables in.
 
 ## 3. Install
 
@@ -111,6 +117,10 @@ author's GitHub releases) and starts it: choose **Options > List All Devices**, 
 **1F3A EFE8** (it may be called "Unknown Device"), make sure **WinUSB** is selected, click **Install Driver**, close
 Zadig, and the script carries on. You won't need to do this again.
 
+**The serial port** comes next, once the rescue system is running. Windows normally sets it up by itself. If it doesn't, the
+script says so, shows the device's USB ID and offers Zadig again. This time pick the device with **that** ID, press the small
+arrows until the box beside them says **USB Serial (CDC)**, and click **Install Driver**. Leave the console on while you do.
+
 **Windows may show two new drives and offer to format them. Click Cancel: never format them.** They're the console's own
 storage, which the rescue system shares with the PC.
 
@@ -126,11 +136,21 @@ with the USB shell on, `tools\specfastboot.ps1 -Remove -Reboot` does it over the
 
 ## If something goes wrong
 
-- **Nothing found in FEL mode:** check it's the USB-A to USB-A cable, in the socket next to the TV (HDMI) one, then take the power
-  out and start again: hold the button first, then plug the power in.
+- **Nothing found in FEL mode:** check it's the USB-A to USB-A cable, in the socket next to the TV (HDMI) one. Then unplug
+  **both** cables from the console, as either one can power it, and do step 6 again: button first, then the cables. If the TV
+  shows the console starting, the button wasn't down in time.
 - **The boot files don't arrive:** download the kit yourself from PCUAE's THESpectrum downloads page, then run
   `Get-Parts.ps1 -From "the file"`.
-- **The rescue system's serial port doesn't appear:** switch the console off, and start again from step 2.
+- **The rescue system's serial port doesn't appear:** with the console still on, open Device Manager. A new device under
+  *Other devices* has no driver: start Zadig (if the script downloaded it, it's beside the script) and give it
+  **USB Serial (CDC)**, as in step 3. When a port such as *COM5* shows under *Ports (COM & LPT)*, go on from there, with your
+  own number:
+
+  ```
+  powershell -ExecutionPolicy Bypass -File install\Install-TheSpectrum.ps1 -SkipFel -Port COM5
+  ```
+
+  If there's no new device at all, unplug both cables and start again from step 2.
 - **The console boots but the TV says "no signal":** switch the TV on first, then the console.
 - **nexplay doesn't start:** after three tries the console starts its own menu. `nexplay-boot.txt` and
   `nexplay-log.txt` at the top of the stick say what happened.
