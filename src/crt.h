@@ -12,7 +12,9 @@ typedef struct {
   int smooth;      // the picture's pixels: 0 sharp, 1 smoothed
 } crt_look;
 
-int crt_init(void);                                      // 0: the shader's ready (log in crt_error() otherwise)
+// 0: the shader's ready (log in crt_error() otherwise). find: where GL's functions are asked for (SDL_GL_GetProcAddress),
+// or NULL for the system's libGLESv2
+int crt_init(void *(*find)(const char *name));
 const char *crt_error(void);
 const char *crt_info(void);                              // GL's renderer and version, for the log
 void crt_upload(const uint32_t *px, int w, int h);       // the picture (0xAABBGGRR, as nextcore's), w x h

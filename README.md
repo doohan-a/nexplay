@@ -41,8 +41,11 @@ file can be taken off again.
 
 You do this at your own risk.
 
-On a **Linux PC or board** (Debian, Ubuntu, Raspberry Pi OS...), there's nothing to install: unpack
-`nexplay-linux-x86_64.tar.gz` (or `-arm64`, `-armhf`) from Releases and run `./nexplay --window game.nex`. See
+On a **Windows PC**, there's nothing to install: unpack `nexplay-windows-x86_64.zip` from Releases and start `nexplay.exe`. See
+[Playing](docs/PLAYING.md#on-a-windows-pc).
+
+On a **Linux PC or board** (Debian, Ubuntu, Raspberry Pi OS...), nor there: unpack
+`nexplay-linux-x86_64.tar.gz` (or `-x86`, `-arm64`, `-armhf`) from Releases and run `./nexplay --window game.nex`. See
 [Playing](docs/PLAYING.md#on-a-linux-pc-or-board).
 
 ## More
@@ -61,4 +64,6 @@ nexplay isn't connected with Retro Games Ltd, SpecNext Ltd, Amstrad or Sky.
 
 ## Licence
 
-[GNU GPL, version 3](LICENSE). The package's `fel\THIRD-PARTY.txt` says what in it is other people's, and under what licence.
+[GNU GPL, version 3](LICENSE). The packages also carry other people's work: qemu, the Linux kernel, the GNU C library, SDL2,
+sunxi-tools and the libraries they use. **[THIRD-PARTY.md](THIRD-PARTY.md)** lists it all, with each one's licence and a link to
+its source, and says how to ask for a copy of the source.

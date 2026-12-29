@@ -9,10 +9,13 @@
 | `src/stick.c` | THESpectrum's USB stick, if it drops out while nexplay runs: mounted again when it's back, and what the kernel said about it kept in `nexplay-usb.txt` at the top of the stick. |
 | `src/nextpi.c`, `.h` | The Next's Raspberry Pi: runs a Pi program on another of this machine's cores (Linux only). |
 | `src/esp.c`, `.h` | The Next's ESP-01 (its WiFi): the AT commands, on this machine's network. |
-| `src/nextpi-wsl.c` | The same for `nexwin`, with the Pi's program in WSL. |
+| `src/pishell.c`, `.h` | The Pi's shell on the UART, for games that send their Pi program over themselves, and for NextZXOS's tape loaders. |
+| `src/tape.c`, `.h` | A `.tap` or `.tzx` file as the signal from a tape, for the Pi to play to the Next. |
+| `src/pivm.c`, `pivm.h`, `pivm-arm.c` | The Pi's own programs on a PC, Windows or Linux: in a small ARM computer emulated by qemu. `pivm-arm.c` is the first program that computer runs. |
+| `src/winport.h` | What nexplay needs of Linux, on Windows. |
 | `src/nextmp3.c`, `.h` | The MP3s a game has the Pi play. |
 | `src/nexrun.c` | No window: `trace`, `shot` (PPM screenshots), `bench` and `boot` (NextZXOS). |
-| `src/nexwin.c` | The player in a window on Windows (GDI, waveOut, XInput: nothing to install), for trying games on a PC. F2 picks a game, Esc quits; click the picture to capture the mouse, F1 lets it go. |
+| `src/nexwin.c` | The older player for Windows (GDI, waveOut, XInput), before nexplay itself ran there. |
 | `console/` | What runs on THESpectrum round nexplay: its boot script, its start script, and the USB shell. |
 | `install/` | Installing on THESpectrum, the USB stick, and making the package for other people. |
 | `tools/` | The console from a PC over USB (`specsh.ps1`, `specdeploy.ps1`, `specfastboot.ps1`), card images, a Z80 disassembler, profiles. |
@@ -26,14 +29,33 @@ ZIG=/path/to/zig sh build.sh
 
 (`ZIG` isn't needed if `zig` is on the PATH; `specdeploy.ps1` builds too, and goes by the same.) On Windows, run it in
 Git Bash. It gives `build/arm/nexplay` and `build/arm/nexrun` (32-bit ARM Linux, hard float, glibc 2.28 or later),
-`build/x86_64/nexplay` and `build/arm64/nexplay` (64-bit Linux, glibc 2.28 or later: a Debian PC or board),
-`build/nexrun` for this machine, and on Windows `build/nexwin.exe`.
+`build/x86_64/nexplay`, `build/x86/nexplay` and `build/arm64/nexplay` (Linux, glibc 2.28 or later: a Debian PC or board),
+`build/nexplay.exe` (Windows, which needs SDL2.dll beside it), `build/pi-qemu/nextpi-arm` (below), `build/nexrun` for this
+machine, and on Windows `build/nexwin.exe`.
 
 The package for other people, `build/nexplay-thespectrum.zip`, is made by `install/Make-Package.ps1`: see the end of
 [install/README.md](../install/README.md).
 
-The Linux packages, `build/nexplay-linux-*.tar.gz`, are made by `tools/make-linux-packages.sh` (on Linux or in WSL), with
-an SDL2 for each processor that `tools/build-sdl2.py` cross-builds with Zig: the tops of both say what they need.
+The packages for PCs and boards, `build/nexplay-windows-x86_64.zip` and `build/nexplay-linux-*.tar.gz`, are made by:
+
+```
+python -I tools/get-pi-parts.py parts      # SDL2.dll, Alpine's qemu, Debian's ARM C library
+python -I tools/make-packages.py parts
+```
+
+They also need, by hand:
+
+- `build/sdl2`: an SDL2 for each Linux, which `tools/build-sdl2.py` cross-builds with Zig (its top says what it needs), and
+  SDL2's `LICENSE.txt`;
+- `build/pi-qemu`: `qemu-system-arm.exe`, its DLLs, `COPYING` and `COPYING.LIB` from
+  [qemu's Windows installer](https://qemu.weilnetz.de/w64/) (7-Zip unpacks it, nothing need be installed; `SDL3.dll` too,
+  which only `SDL2.dll` asks for), and `vmlinuz-lts` from Alpine Linux's
+  [armv7 netboot files](https://dl-cdn.alpinelinux.org/alpine/latest-stable/releases/armv7/netboot/).
+
+`pi-qemu` is mostly GPL and LGPL programs. [THIRD-PARTY.md](../THIRD-PARTY.md), which goes in each package, links to their
+source and offers it on request: update it when a part's version changes (`make-packages.py` checks Alpine's, Debian's and
+SDL's), and keep a copy of the source of what's published, as others' links don't last for ever. To use it with a build, put a package's `pi-qemu` beside the player; a Pi
+program that isn't a static build needs its `lib`.
 
 ## Test without a window
 
@@ -58,7 +80,7 @@ an SD card image), without the FPGA's boot firmware: to its welcome screen, the 
 
 In the players, an SD card image (`.img`) with `enNextZX.rom` and `enNxtmmc.rom` beside it is NextZXOS: nexplay's menu
 shows it first, as NEXTZXOS (on the stick, say, `ZX-Next-Games/NextZXOS/`: the two ROMs and `cspect-next-1gb.img`),
-and nexwin opens it as it does a `.nex`. NextZXOS writes to the image as to a real card, so keep a copy of the
+and nexplay opens it as it does a `.nex`. NextZXOS writes to the image as to a real card, so keep a copy of the
 original. Esc (or Home) goes back to nexplay's menu, as from a game.
 
 ```

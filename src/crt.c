@@ -8,7 +8,11 @@
 // scanlines too), the shader draws at half the width into a texture of its own, and a plain pass stretches that onto the
 // screen: half the shader's work, the lines (and the scanlines) still at the screen's full height.
 #include "crt.h"
+#ifdef _WIN32
+#include "winport.h"
+#else
 #include <dlfcn.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -119,8 +123,11 @@ static uint8_t rowPx[ROWS * 4], rowSent[ROWS * 4];
 static float phase; static uint32_t rnd = 0x9E3779B9;
 static uint32_t rand32(void) { rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5; return rnd; }
 
+static int desktop;                                      // (OpenGL 2, not ES: no precisions in its shader language)
 static GLuint shader(GLenum type, const char *src) {
-  GLuint s = glCreateShader(type); glShaderSource(s, 1, &src, NULL); glCompileShader(s);
+  const char *part[2] = { desktop ? "#version 120\n#define lowp\n" : "", src }; static const char P[] = "precision mediump float;";
+  if (desktop && !strncmp(src, P, sizeof P - 1)) part[1] += sizeof P - 1;
+  GLuint s = glCreateShader(type); glShaderSource(s, 2, part, NULL); glCompileShader(s);
   GLint ok = 0; glGetShaderiv(s, GL_COMPILE_STATUS, &ok);
   if (!ok) { char log[700] = ""; glGetShaderInfoLog(s, sizeof log, NULL, log); snprintf(err, sizeof err, "%s shader: %s", type == GL_VERTEX_SHADER ? "vertex" : "fragment", log); return 0; }
   return s;
@@ -130,13 +137,17 @@ static void texParams(int filter, int wrap) {
   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap); glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
 }
 
-int crt_init(void) {
-  void *lib = dlopen("libGLESv2.so.2", RTLD_NOW); if (!lib) lib = dlopen("libGLESv2.so", RTLD_NOW); if (!lib) lib = dlopen("libMali.so", RTLD_NOW);
-  if (!lib) { snprintf(err, sizeof err, "no libGLESv2 (%s)", dlerror()); return -1; }
-#define X(ret, name, args) name = (ret (*) args)dlsym(lib, #name); if (!name) { snprintf(err, sizeof err, "libGLESv2 has no %s", #name); return -1; }
+int crt_init(void *(*find)(const char *)) {
+  void *lib = NULL;
+  if (!find) {
+    lib = dlopen("libGLESv2.so.2", RTLD_NOW); if (!lib) lib = dlopen("libGLESv2.so", RTLD_NOW); if (!lib) lib = dlopen("libMali.so", RTLD_NOW);
+    if (!lib) { snprintf(err, sizeof err, "no libGLESv2 (%s)", dlerror()); return -1; }
+  }
+#define X(ret, name, args) name = (ret (*) args)(find ? find(#name) : dlsym(lib, #name)); if (!name) { snprintf(err, sizeof err, "OpenGL has no %s", #name); return -1; }
   GL_FUNCS
 #undef X
   snprintf(info, sizeof info, "%s, %s", (const char *)glGetString(GL_RENDERER), (const char *)glGetString(GL_VERSION));
+  { const char *v = (const char *)glGetString(GL_VERSION); desktop = v && strncmp(v, "OpenGL ES", 9); }
   GLuint vs = shader(GL_VERTEX_SHADER, VS), fs = vs ? shader(GL_FRAGMENT_SHADER, FS) : 0;
   if (!vs || !fs) return -1;
   prog = glCreateProgram(); glAttachShader(prog, vs); glAttachShader(prog, fs);

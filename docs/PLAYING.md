@@ -7,24 +7,26 @@ see [install/README.md](../install/README.md).
 
 Letters and digits, SPACE, ENTER, Shift as CAPS SHIFT, Ctrl as SYMBOL SHIFT (THESpectrum's own
 SYMBOL SHIFT comes through as Ctrl), Backspace as DELETE, and the arrows as the Spectrum's cursor keys (CAPS + 5 to 8).
+A PC keyboard's punctuation keys and number pad type what's on them, unless a game's `.keys` file says otherwise. Shift with a digit is still CAPS SHIFT and the digit (Shift+1 is EDIT),
+so for the symbols on the Spectrum's digits use Ctrl: Ctrl+8 is `(`, Ctrl+P is `"`.
 A joystick is the Kempston joystick (its buttons all fire); for a game that wants keys instead, its `.keys` file says so (below). Esc, Home (THESpectrum's key on the back) and F5 pause the game: it stops where it is, and a menu over its picture
 changes its CPU speed and the display (scanlines, scaling, CRT curve, RF noise), at once; Home again goes on from where
-it stopped, with the changes, and QUIT GAME goes back to the games. A USB mouse is the Kempston mouse.
+it stopped, with the changes, and QUIT GAME goes back to the games (a game opened by itself: the ones in its folder). A USB mouse is the Kempston mouse.
 
 ## Games' files, ROMs and speed
 
-A game's folder is its SD card: the root is the folder the `.nex` is in, and a program can list it, go into its folders and open files there by name (NextSIDplayer's `pt3` folder, say). Programs that call the Spectrum's ROM (those made with NextBuild, as NextSIDplayer) need `48.rom`, the Sinclair 48K ROM (ZEsarUX has it), beside `nexplay` (or `nexwin.exe`), beside the game, or named by `NEXT_ROM`; NextZXOS's own ROM 3 (`enNextZX.rom`) needs NextZXOS round it and doesn't do.
+A game's folder is its SD card: the root is the folder the `.nex` is in, and a program can list it, go into its folders and open files there by name (NextSIDplayer's `pt3` folder, say). Programs that call the Spectrum's ROM (those made with NextBuild, as NextSIDplayer) need `48.rom`, the Sinclair 48K ROM (ZEsarUX has it), beside `nexplay`, beside the game, or named by `NEXT_ROM`; NextZXOS's own ROM 3 (`enNextZX.rom`) needs NextZXOS round it and doesn't do.
 
 The CTC timers and their interrupts are there (NextSID's sound uses them). It says it is core 3.03.00, and has that core's zxnDDMA blitter (rectangles, fills, a transparent colour, Layer 2 X,Y, physical addresses: Vortex needs it).
 
-The CPU runs at the speed a program sets (nextreg 0x07), 3.5 MHz until it does, as the Next; `speed` in a game's `.keys` file forces one, and in nexwin F3 goes round them (shown in the title).
+The CPU runs at the speed a program sets (nextreg 0x07), 3.5 MHz until it does, as the Next; `speed` in a game's `.keys` file forces one, and on a PC F3 goes round them (shown in the window's title).
 
 ## The menu
 
 ![nexplay's menu](images/menu.png)
 
 Up and down pick a game, and Enter or fire plays it. Left and right on a game set its CPU speed (AUTO: what the game asks
-for). The display settings are under the games, and the last line, SHUT DOWN (press it twice), switches the console off.
+for). The display settings are under the games, and the last line, SHUT DOWN (press it twice), switches the console off (on a PC it is QUIT).
 
 Home, in a game, pauses it, with the same settings to hand:
 
@@ -88,7 +90,7 @@ joy_up = kempston:up     # the joystick: joy_up, joy_down, joy_left, joy_right, 
 joy_button1 = x
 # (a game played with Q A O P and SPACE: joy_up = q, joy_down = a, joy_left = o, joy_right = p, joy_button0 = space)
 quit = f10               # another key for the pause menu (as Home)
-pi = rainspi spiserve    # the Raspberry Pi's program and its arguments (below), or none
+pi = rainspi spiserve    # the Raspberry Pi's program and its arguments (below), or shell, or none
 wifi = off               # no WiFi for this game (below)
 speed = 3.5              # the CPU at 3.5, 7, 14 or 28 MHz whatever the game asks for (a game made for 3.5 MHz that runs too fast)
 ```
@@ -108,14 +110,32 @@ the `.keys` file names another program or other arguments. No installing, and no
 What it has: the SPI link (memory, block RAM and nextregs, when nextreg 0xA0 bit 1 is on), and its sound, through `aplay`.
 And its MP3s: `mpg123 ... song.mp3`, sent to the Pi's shell over the UART, plays the `song.mp3` in the game's folder, and
 `pkill mpg123` stops it (`nextmp3.c`, with the machine's own libmpg123; RainSPI's opening logo).
-What it hasn't: the older GPIO link, the rest of the Pi's shell (any other line is only logged), and SPI's commands for pausing and resetting the Z80. It runs as nexplay
+Some games carry their Pi program inside the `.nex` instead: they log in to the Pi's shell, send it over and start it. For
+those, put `pi = shell` in the game's `.keys` file, or start nexplay with `--pi-shell` (every game, and NextZXOS). It is
+off otherwise, as such a game can then run a program of its own on your machine. The shell is only what those games need
+(`pishell.c`): NextPi's version, `nextpi-file_receive -nbn`, and running and stopping what was sent; nothing goes to the
+machine's own shell. While its program runs, the serial line is that program's own.
+
+NextZXOS's tape loaders work with that shell too: the `.tzx` one, which always needs the Pi, and the `.tap` one's "Load using
+Pi audio" (I in its menu, for games with a loader of their own). The Pi plays the tape into the Next's tape input
+(`tape.c`), at whichever speed the menu says. While a game listens to it, nexplay runs as fast as the machine can, so
+minutes of tape take seconds on a PC. F9 turns the tape's sound on and off (it starts off): what you hear is snippets of it,
+as it's going by many times faster than it sounds. Most `.tap` games don't need any of this and load at once with it off.
+Not there: compressed recordings in a `.tzx` (CSW with Z-RLE); the log says so if it meets one.
+
+The Pi's programs are 32-bit ARM. THESpectrum and other ARM boards run them as they are. On a PC, the Windows and 64-bit
+Linux packages run them in a small ARM computer that qemu emulates (`pi-qemu`, beside nexplay), started when a game needs it
+(about a second): SPI, sound and the serial line all work there. As it has no way to the PC's disk or network, the shell
+above is always on with it; `pi = none` in the `.keys` file turns the Pi off.
+
+A Linux PC without `pi-qemu` runs them through its own qemu: `sudo apt install qemu-user libc6-armhf-cross` (the second for
+those that aren't static builds; or point `QEMU_LD_PREFIX` at a folder with an ARM system's `lib`). A program then has the
+serial line and sound, but not the SPI link.
+
+What it hasn't: the older GPIO link, the rest of the Pi's shell (any other line is only logged), and SPI's commands for pausing and resetting the Z80. Outside `pi-qemu` it runs as nexplay
 does, as root on THESpectrum: only use Pi programs you trust. The log's "Pi:" lines say what it did, and
 `/tmp/nexplay-pi/log.txt` what it printed. To test on a Linux PC: `NEXRUN_PI=program nexrun shot ...`, with the Pi's
 program built for that PC.
-
-On Windows, `nexwin.exe` does the same through WSL (`nextpi-wsl.c`): the Pi's program runs there, under `nextpi-wsl`
-(`build.sh` puts it beside `nexwin.exe`), and the picture, sound and keys stay nexwin's. The program beside the `.nex` must
-be one built for a PC (x86-64 Linux), not the Pi's own. Its log is `nextpi-log.txt`, beside `nexwin.exe`.
 
 ## WiFi
 
@@ -143,13 +163,20 @@ put a text file `nexplay-video.txt` with one word in it in the stick's `nexplay`
 Delete the file to have it choose again. If nexplay still won't start, `nexplay-log.txt` at the top of the stick says why:
 please put it in an [issue](https://github.com/doohan-a/nexplay/issues).
 
+## On a Windows PC
+
+Unpack `nexplay-windows-x86_64.zip` anywhere and start `nexplay.exe`: it asks for a game, or, with a folder called `games`
+beside it, shows the menu of what's in there. Or drop a `.nex` on it, or a NextZXOS card image. It runs in a window
+(`--full`, or F11, for the full screen; it remembers which). F1 lets the mouse go and a click takes it, F2 picks another game,
+F3 changes the CPU's speed, F9 turns the sound of a loading tape on or off. If something goes wrong, `nexplay-log.txt` beside it says what.
+
 ## On a Linux PC or board
 
 nexplay isn't tied to THESpectrum: it's an SDL2 program, so it runs on Debian, Ubuntu, Raspberry Pi OS and the like
 (glibc 2.28 or later). From [Releases](https://github.com/doohan-a/nexplay/releases), take the package for the machine's
-processor: `nexplay-linux-x86_64.tar.gz` for a PC, `-arm64` for a 64-bit ARM board, `-armhf` for a 32-bit one (a
-Raspberry Pi 2 or later). Each has its own SDL2, used when the system has none. For the CRT look it needs OpenGL ES 2
-(Debian: `sudo apt install libgles2`); without it the picture is drawn plainly. Then:
+processor: `nexplay-linux-x86_64.tar.gz` for a PC, `-x86` for a 32-bit one, `-arm64` for a 64-bit ARM board, `-armhf` for a 32-bit one (a
+Raspberry Pi 2 or later). Each has its own SDL2, used when the system has none, but `-x86`, which needs the
+system's. For the CRT look it needs OpenGL, or on a board OpenGL ES 2 (Debian: `sudo apt install libgles2`); without it the picture is drawn plainly. Then:
 
 ```
 tar xzf nexplay-linux-x86_64.tar.gz && cd nexplay
@@ -157,5 +184,5 @@ tar xzf nexplay-linux-x86_64.tar.gz && cd nexplay
 ./nexplay ~/games
 ```
 
-Esc, Home or F5 leaves a game (and the menu). The menu's shut-down item really switches the machine off, as on the console. A Pi program
-beside a game must be built for the same processor as the nexplay that runs it.
+Esc, Home or F5 pauses a game (and leaves the menu); F1, F3, F9 and F11 are as on Windows. On an ARM board the menu's shut-down item
+really switches the machine off, as on the console.

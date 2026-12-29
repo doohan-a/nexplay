@@ -14,8 +14,11 @@
 // The machine's state
 // ======================================================================================================================
 #define RAM_SIZE (224 * 8192)
-#define LINE_T (224 * 8)
-#define LINES 312
+// The frame, as the machine timing in nextreg 0x03 has it (zxula_timing.vhd, 50 Hz): the 48K's 312 lines of 448 pixels,
+// or the 128K's and +3's 311 of 456, the Next's own usual. Taken up as a frame begins. Weighty Decisions counts on it.
+static int frameLines = 311, lineT = 228 * 8;
+#define LINE_T lineT
+#define LINES frameLines
 #define IRQ_LINE 248
 
 // (an MMU page past the RAM, 224 to 254, reads as 0 and drops writes, as the original's typed arrays do past their
@@ -71,6 +74,7 @@ static int beep;                           // the beeper (port 0xFE bit 4: Atic 
 static int dacN, dacUsed;                  // (dacUsed: a DAC has been written: until then they add nothing)
 static float dacAtStart, dacLevel;          // the level as the frame began, and now
 static int64_t frameT0;
+static uint8_t line43[312], line4A[312];   // nextregs 0x43 and 0x4A as each line was drawn (lineShown)
 static uint8_t lineR70[312];               // nextreg 0x70 as each line of the frame ended
 static int ayChipN;
 
@@ -138,7 +142,7 @@ static uint8_t SZ[256], SZP[256], T[256];
 static int a = 0xFF, f = 0xFF, b, c, d, e, h, l;
 static int a_, f_, b_, c_, d_, e_, h_, l_;
 static int ix = 0xFFFF, iy = 0xFFFF, sp = 0xFFFF, pc, ir, iff1, iff2, im, halted, eiwait;
-static uint32_t rr;                         // (the R register as the original keeps it: a count; LD A,R reads its low byte)
+static uint32_t rr; static int r7;          // (the R register: a count, its low 7 bits R's; and bit 7, which stays as LD R,A left it)
 static int64_t t;
 static int nmiStackless;                    // (the NMI being served kept its return address in 0xC2/0xC3)
 static int nmiWant;                         // a DivMMC NMI asked for (nextreg 0x02 bit 3: the copper or a program)
@@ -160,7 +164,8 @@ static int64_t copT, lineStartT;          // when the copper does its next thing
 // the CTC and the picture keep to their own clocks, as on the Next.
 static int cpuForce = -1, cpuShift;        // (cpuShift: 3 - the speed, how far an instruction's T-states are shifted up)
 static inline int cpuSpeed(void) { return cpuForce >= 0 ? cpuForce : (reg[0x07] & 3); }
-static void cpuShiftUpdate(void) { cpuShift = 3 - cpuSpeed(); }
+static int wait28;                         // (1 at 28 MHz: rdt)
+static void cpuShiftUpdate(void) { cpuShift = 3 - cpuSpeed(); wait28 = !cpuShift; }
 static int irqWant, irqSource;            // (the source: 0 the line interrupt, 3-10 the CTC's, 11 the frame's)
 // In the Next's own IM2 mode (0xC0 bit 0) the sources are a Z80 daisy chain (im2_device.vhd): one taken is "in
 // service" until its RETI, and while it is, it and every source after it wait, EI or not; a source before it may
@@ -291,12 +296,17 @@ static void z80_tables(void) {
   T[0x76] = 4;
 }
 
-static inline int fetch(void) { int v = rd(pc); pc = (pc + 1) & 0xFFFF; return v; }
+// The Z80's reads. At 28 MHz the Next adds a wait to each (opcodes and operands too; zxnext.vhd's sram_wait_n), all but
+// those of bank 7's first half, which is the FPGA's own memory. Weighty Decisions times itself by it.
+static inline int rdt(uint16_t x) { t += wait28 & (mmu[x >> 13] != 0x0E); return rd(x); }
+// (and the reads whose byte nobody uses: a few of the Z80N's instructions have some, t80n_mcode.vhd)
+static inline void idleReads(int n) { if (wait28 && mmu[pc >> 13] != 0x0E) t += n; }
+static inline int fetch(void) { int v = rdt(pc); pc = (pc + 1) & 0xFFFF; return v; }
 static inline int fetch16(void) { int lo = fetch(); int hi = fetch(); return lo | (hi << 8); }
-static inline int rd16(int x) { return rd(x) | (rd((x + 1) & 0xFFFF) << 8); }
+static inline int rd16(int x) { return rdt(x) | (rdt((x + 1) & 0xFFFF) << 8); }
 static inline void wr16(int x, int v) { wr(x, v & 0xFF); wr((x + 1) & 0xFFFF, v >> 8); }
 static inline void push(int v) { sp = (sp - 1) & 0xFFFF; wr(sp, v >> 8); sp = (sp - 1) & 0xFFFF; wr(sp, v & 0xFF); }
-static inline int pop(void) { int v = rd(sp) | (rd((sp + 1) & 0xFFFF) << 8); sp = (sp + 2) & 0xFFFF; return v; }
+static inline int pop(void) { int v = rdt(sp) | (rdt((sp + 1) & 0xFFFF) << 8); sp = (sp + 2) & 0xFFFF; return v; }
 static inline int sbyte(int v) { return v & 0x80 ? v - 256 : v; }
 
 // ---------- arithmetic ----------
@@ -379,7 +389,7 @@ static inline int getr(int n, int plain) {
     case 0: return b; case 1: return c; case 2: return d; case 3: return e;
     case 4: return plain || !xm ? h : xm == 1 ? ix >> 8 : iy >> 8;
     case 5: return plain || !xm ? l : xm == 1 ? ix & 0xFF : iy & 0xFF;
-    case 6: return rd(xaddr());
+    case 6: return rdt(xaddr());
     default: return a;
   }
 }
@@ -406,10 +416,10 @@ static inline void setrpPlain(int n, int v) {
 // ---------- CB ----------
 static void cb(void) {
   int op, v, adr = -1;
-  if (xm) { adr = xaddr(); op = fetch(); t += 4; } else { op = fetch(); rr++; }
+  if (xm) { adr = xaddr(); op = fetch(); } else { op = fetch(); rr++; }
   int x = op >> 6, y = (op >> 3) & 7, z = op & 7;
-  if (adr >= 0) v = rd(adr); else v = getr(z, 1);
-  t += 8 + (z == 6 || adr >= 0 ? (x == 1 ? 4 : 7) : 0);
+  if (adr >= 0) v = rdt(adr); else v = getr(z, 1);
+  t += adr >= 0 ? (x == 1 ? 8 : 11) : 8 + (z == 6 ? (x == 1 ? 4 : 7) : 0);   // (DD CB: 23 with the prefix and d, BIT 20)
   if (x == 0) { v = rot(y, v); }
   else if (x == 1) {
     int r = v & (1 << y);
@@ -443,10 +453,10 @@ static void ed(void) {
     case 0x34: x = (((h << 8) | l) + fetch16()) & 0xFFFF; h = x >> 8; l = x & 0xFF; t += 16; return;
     case 0x35: x = (((d << 8) | e) + fetch16()) & 0xFFFF; d = x >> 8; e = x & 0xFF; t += 16; return;
     case 0x36: x = (((b << 8) | c) + fetch16()) & 0xFFFF; b = x >> 8; c = x & 0xFF; t += 16; return;
-    case 0x8A: x = fetch() << 8; x |= fetch(); push(x); t += 23; return;                  // push nn (high byte first)
-    case 0x90: outp((b << 8) | c, rd((h << 8) | l)); x = (((h << 8) | l) + 1) & 0xFFFF; h = x >> 8; l = x & 0xFF; t += 16; return;   // outinb
-    case 0x91: x = fetch(); v = fetch(); nextreg(x, v); t += 20; return;                  // nextreg n,n
-    case 0x92: x = fetch(); nextreg(x, a); t += 17; return;                               // nextreg n,a
+    case 0x8A: x = fetch() << 8; x |= fetch(); push(x); t += 23; idleReads(1); return;                  // push nn (high byte first)
+    case 0x90: outp((b << 8) | c, rdt((h << 8) | l)); x = (((h << 8) | l) + 1) & 0xFFFF; h = x >> 8; l = x & 0xFF; t += 16; return;   // outinb
+    case 0x91: x = fetch(); v = fetch(); t += 20; idleReads(2); nextreg(x, v); return;                  // nextreg n,n
+    case 0x92: x = fetch(); t += 17; idleReads(2); nextreg(x, a); return;                               // nextreg n,a
     case 0x93:                                                                             // pixeldn
       x = (h << 8) | l;
       if ((x & 0x0700) != 0x0700) x += 0x100; else if ((x & 0xE0) != 0xE0) x = (x & 0xF8FF) + 0x20; else x = (x & 0xF81F) + 0x800;
@@ -455,16 +465,16 @@ static void ed(void) {
     case 0x95: a = 0x80 >> (e & 7); t += 8; return;                                       // setae
     case 0x98: pc = (pc & 0xC000) | (inp((b << 8) | c) << 6); t += 13; return;              // jp (c)
     case 0xA4: case 0xAC: case 0xB4: case 0xBC:                                            // ldix lddx ldirx lddrx
-      v = rd((h << 8) | l); if (v != a) wr((d << 8) | e, v);
+      v = rdt((h << 8) | l); if (v != a) wr((d << 8) | e, v); else idleReads(1);
       x = (((d << 8) | e) + 1) & 0xFFFF; d = x >> 8; e = x & 0xFF;
       x = (((h << 8) | l) + (op & 8 ? -1 : 1)) & 0xFFFF; h = x >> 8; l = x & 0xFF;
       x = (((b << 8) | c) - 1) & 0xFFFF; b = x >> 8; c = x & 0xFF;
       t += 16;
       if ((op & 0x10) && x) { pc = (pc - 2) & 0xFFFF; t += 5; }
       return;
-    case 0xA5: v = rd((h << 8) | l); wr((d << 8) | e, v); l = (l + 1) & 0xFF; d = (d + 1) & 0xFF; t += 14; return;   // ldws
+    case 0xA5: v = rdt((h << 8) | l); wr((d << 8) | e, v); l = (l + 1) & 0xFF; d = (d + 1) & 0xFF; t += 14; return;   // ldws
     case 0xB7:                                                                             // ldpirx
-      v = rd((((h << 8) | l) & 0xFFF8) | (e & 7)); if (v != a) wr((d << 8) | e, v);
+      v = rdt((((h << 8) | l) & 0xFFF8) | (e & 7)); if (v != a) wr((d << 8) | e, v); else idleReads(1);
       x = (((d << 8) | e) + 1) & 0xFFFF; d = x >> 8; e = x & 0xFF;
       x = (((b << 8) | c) - 1) & 0xFFFF; b = x >> 8; c = x & 0xFF;
       t += 16; if (x) { pc = (pc - 2) & 0xFFFF; t += 5; }
@@ -490,11 +500,11 @@ static void ed(void) {
       case 7:
         switch (y) {
           case 0: ir = a; t += 9; return;
-          case 1: rr = a; t += 9; return;
+          case 1: rr = a; r7 = a & 0x80; t += 9; return;
           case 2: a = ir; f = (f & FC) | SZ[a] | (iff2 ? FV : 0); t += 9; return;
-          case 3: a = (rr & 0x7F) | (rr & 0x80); f = (f & FC) | SZ[a] | (iff2 ? FV : 0); t += 9; return;
-          case 4: { int hl = (h << 8) | l, mv = rd(hl); wr(hl, ((a << 4) | (mv >> 4)) & 0xFF); a = (a & 0xF0) | (mv & 0x0F); f = (f & FC) | SZP[a]; t += 18; return; }   // rrd
-          case 5: { int hl = (h << 8) | l, mv = rd(hl); wr(hl, ((mv << 4) | (a & 0x0F)) & 0xFF); a = (a & 0xF0) | (mv >> 4); f = (f & FC) | SZP[a]; t += 18; return; }   // rld
+          case 3: a = (rr & 0x7F) | r7; f = (f & FC) | SZ[a] | (iff2 ? FV : 0); t += 9; return;
+          case 4: { int hl = (h << 8) | l, mv = rdt(hl); wr(hl, ((a << 4) | (mv >> 4)) & 0xFF); a = (a & 0xF0) | (mv & 0x0F); f = (f & FC) | SZP[a]; t += 18; return; }   // rrd
+          case 5: { int hl = (h << 8) | l, mv = rdt(hl); wr(hl, ((mv << 4) | (a & 0x0F)) & 0xFF); a = (a & 0xF0) | (mv >> 4); f = (f & FC) | SZP[a]; t += 18; return; }   // rld
           default: t += 8; return;
         }
     }
@@ -504,7 +514,7 @@ static void ed(void) {
     int hl = (h << 8) | l, bc = (b << 8) | c, de = (d << 8) | e;
     switch (z) {
       case 0:   // ldi ldd ldir lddr
-        v = rd(hl); wr(de, v);
+        v = rdt(hl); wr(de, v);
         hl = (hl + inc) & 0xFFFF; de = (de + inc) & 0xFFFF; bc = (bc - 1) & 0xFFFF;
         n = (v + a) & 0xFF;
         f = (f & (FS | FZ | FC)) | (bc ? FV : 0) | (n & F3) | ((n << 4) & F5);
@@ -512,7 +522,7 @@ static void ed(void) {
         if (rep && bc) { pc = (pc - 2) & 0xFFFF; t += 5; }
         break;
       case 1:   // cpi cpd cpir cpdr
-        v = rd(hl); n = (a - v) & 0xFF;
+        v = rdt(hl); n = (a - v) & 0xFF;
         hl = (hl + inc) & 0xFFFF; bc = (bc - 1) & 0xFFFF;
         f = (f & FC) | FN | (SZ[n] & ~(F5 | F3)) | ((a ^ v ^ n) & FH) | (bc ? FV : 0);
         t += 16;
@@ -524,7 +534,7 @@ static void ed(void) {
         if (rep && b) { pc = (pc - 2) & 0xFFFF; t += 5; }
         break;
       case 3:   // outi outd otir otdr
-        v = rd(hl); b = (b - 1) & 0xFF; bc = (b << 8) | c; outp(bc, v); hl = (hl + inc) & 0xFFFF;
+        v = rdt(hl); b = (b - 1) & 0xFF; bc = (b << 8) | c; outp(bc, v); hl = (hl + inc) & 0xFFFF;
         f = SZ[b] | FN; t += 16;
         if (rep && b) { pc = (pc - 2) & 0xFFFF; t += 5; }
         break;
@@ -558,19 +568,19 @@ static void step(void) {
     case 0x01: case 0x11: case 0x21: case 0x31: setrp(y >> 1, fetch16()); return;
     case 0x02: wr((b << 8) | c, a); return;
     case 0x12: wr((d << 8) | e, a); return;
-    case 0x0A: a = rd((b << 8) | c); return;
-    case 0x1A: a = rd((d << 8) | e); return;
+    case 0x0A: a = rdt((b << 8) | c); return;
+    case 0x1A: a = rdt((d << 8) | e); return;
     case 0x22: w = fetch16(); wr16(w, getHL()); return;
     case 0x2A: w = fetch16(); setHL(rd16(w)); return;
     case 0x32: w = fetch16(); wr(w, a); return;
-    case 0x3A: w = fetch16(); a = rd(w); return;
+    case 0x3A: w = fetch16(); a = rdt(w); return;
     case 0x03: case 0x13: case 0x23: case 0x33: setrp(y >> 1, (getrp(y >> 1) + 1) & 0xFFFF); return;
     case 0x0B: case 0x1B: case 0x2B: case 0x3B: setrp(y >> 1, (getrp(y >> 1) - 1) & 0xFFFF); return;
     case 0x09: case 0x19: case 0x29: case 0x39: setHL(add16(getHL(), getrp(y >> 1))); return;
     case 0x04: case 0x0C: case 0x14: case 0x1C: case 0x24: case 0x2C: case 0x34: case 0x3C:
-      if (y == 6) { w = xaddr(); wr(w, inc8(rd(w))); } else setr(y, inc8(getr(y, 0)), 0); return;
+      if (y == 6) { w = xaddr(); wr(w, inc8(rdt(w))); } else setr(y, inc8(getr(y, 0)), 0); return;
     case 0x05: case 0x0D: case 0x15: case 0x1D: case 0x25: case 0x2D: case 0x35: case 0x3D:
-      if (y == 6) { w = xaddr(); wr(w, dec8(rd(w))); } else setr(y, dec8(getr(y, 0)), 0); return;
+      if (y == 6) { w = xaddr(); wr(w, dec8(rdt(w))); } else setr(y, dec8(getr(y, 0)), 0); return;
     case 0x06: case 0x0E: case 0x16: case 0x1E: case 0x26: case 0x2E: case 0x36: case 0x3E:
       if (y == 6) { w = xaddr(); wr(w, fetch()); if (xm) t -= 3; } else setr(y, fetch(), 0); return;
     case 0x07: v = a >> 7; a = ((a << 1) | v) & 0xFF; f = (f & (FS | FZ | FV)) | (a & (F5 | F3)) | v; return;
@@ -614,7 +624,7 @@ static void step(void) {
     case 0xDB: v = fetch(); a = inp((a << 8) | v); return;
     case 0xD9: v = b; b = b_; b_ = v; v = c; c = c_; c_ = v; v = d; d = d_; d_ = v; v = e; e = e_; e_ = v;
       v = h; h = h_; h_ = v; v = l; l = l_; l_ = v; return;
-    case 0xE3: v = rd16(sp); wr16(sp, getHL()); setHL(v); t += xm ? 4 : 0; return;
+    case 0xE3: v = rd16(sp); wr16(sp, getHL()); setHL(v); return;
     case 0xE9: pc = getHL(); return;
     case 0xEB: v = d; d = h; h = v; v = e; e = l; l = v; return;
     case 0xF3: iff1 = iff2 = 0; return;
@@ -638,11 +648,12 @@ static void dbgRom(int pcv) {
   if (once(seenRom, pcv)) DBG("running in the ROM at %04X, called from %04X (stack)", pcv, rd16(sp));
 }
 
+static int64_t lineAt;                     // when the next line begins: on the beat, wherever the last instruction ended
 static void z80_run(int n) {
-  int64_t end = t + n;
+  int64_t end = lineAt + n;
   epoch++;                                 // (a new line: what a raster read gives has changed)
-  lineStartT = t;
-  if (copMode && copT < t) { copT = t; }
+  lineStartT = lineAt; lineAt = end;
+  if (copMode && copT < lineStartT) copT = lineStartT;
   while (t < end) {
     while (copMode && t >= copT) copperEvent();
     if (t >= ctcNextT) ctcRun();
@@ -654,7 +665,7 @@ static void z80_run(int n) {
       // and RETN takes 0xC2/0xC3, as they are by then, and puts SP back: zxnext.vhd, and JNext's GH #84 fix)
       if (reg[0xC0] & 8) { reg[0xC2] = pc & 0xFF; reg[0xC3] = pc >> 8; nmiStackless = 1; sp = (sp - 2) & 0xFFFF; }
       else push(pc);
-      if (dbg) { static int nn; if (nn++ < 40) DBG("NMI (from %04X), E3=%02X, stackless %d", (reg[0xC0] & 8) ? reg[0xC2] | (reg[0xC3] << 8) : rd16(sp), divE3, (reg[0xC0] & 8) != 0); }
+      if (dbg) { static int nn; if (nn++ < 40) DBG("NMI (from %04X), E3=%02X, stackless %d", (reg[0xC0] & 8) ? reg[0xC2] | (reg[0xC3] << 8) : rd(sp) | (rd((sp + 1) & 0xFFFF) << 8), divE3, (reg[0xC0] & 8) != 0); }
       pc = 0x66; t += 11 << cpuShift; epoch++;
       // DivMMC pages itself in for its NMI (0xBB bits 0-1), over whatever slots 0 and 1 hold
       if (reg[0xBB] & 3) { divAuto = 1; ovlUpdate(); }
@@ -682,8 +693,8 @@ static void z80_run(int n) {
       // until the copper's next thing, which may be an NMI)
       int64_t until = (copMode && copT < end) ? copT : end;
       if (ctcNextT < until) until = ctcNextT;
-      int64_t k = (until - t + 3) / 4; if (k < 1) k = 1;
-      t += 4 * k; rr += (uint32_t)k;
+      int per = 4 + wait28; int64_t k = (until - t + per - 1) / per; if (k < 1) k = 1;
+      t += per * k; rr += (uint32_t)k;
       continue;
     }
     // esxDOS (RST 8 with the ROM in); with real ROMs, a code under 0x80 after it is a BASIC error report: the ROM's
@@ -719,6 +730,7 @@ static void z80_run(int n) {
     if (offArea) { divAuto = 0; ovlUpdate(); }    // (DivMMC's "off area": it lets go after this fetch)
     if (autoOn == 2 && !divAuto) { divAuto = 1; ovlUpdate(); }   // (a delayed entry point: from the next fetch)
   }
+  while (copMode && copT < end) copperEvent();   // (the last instruction, or a DMA block, went past the line's end: the copper didn't)
 }
 
 // ======================================================================================================================
@@ -731,11 +743,33 @@ static void z80_run(int n) {
 // 5 the hidden screen); 0xE3/0xE7/0xEB/0xEF lo hi a rectangle's row length, rows, Port A's and Port B's strides;
 // 0xF3 nn the transparent colour, 0xF7 nn the fill value. 0xC3 clears them; 0xCF takes the 0xD7/0xDB bytes too.
 enum { Q_NOP, Q_ALO, Q_AHI, Q_LLO, Q_LHI, Q_BLO, Q_BHI, Q_TIMING, Q_EXTA, Q_EXTB, Q_FLAGS, Q_XLO, Q_XHI, Q_Y,
-       Q_W16LO, Q_W16HI, Q_TRANSP, Q_FILL };
+       Q_W16LO, Q_W16HI, Q_TRANSP, Q_FILL, Q_RDMASK };
 static struct {
   int q[64], qh, qn; int a, bAddr, len, dir, aMode, bMode, aIO, bIO, ca, cb;
   int extA, extB, cextA, cextB, flags, w16[4], w16sel, transp, fillv, xlo, xhi;   // (the zxnDDMA's: w16 row length, rows, strides)
+  int ended, moved, count, nowA, nowB, rdMask, rdAt;   // read back: the block done, a byte moved since a reset, how many, where the ports got to
 } dma;
+// What the DMA says when it's read (dma.vhd): the status, the count's low and high bytes, port A's address, port B's, one
+// a read, round and round, those the mask (0xBB) has. A program may wait for the status's bit 5 to go low: the block's done.
+static void dmaRdNext(int from) {
+  for (int i = 0; i < 7; i++) if (dma.rdMask & (1 << ((from + i) % 7))) { dma.rdAt = (from + i) % 7; return; }
+  dma.rdAt = 0;
+}
+static int dmaRead(void) {
+  int at = dma.rdAt, v = 0;
+  switch (at) {
+    case 0: v = 0x1A | (dma.ended ? 0 : 0x20) | (dma.moved ? 1 : 0); break;
+    case 1: v = dma.count; break;
+    case 2: v = dma.count >> 8; break;
+    case 3: v = dma.nowA; break;
+    case 4: v = dma.nowA >> 8; break;
+    case 5: v = dma.nowB; break;
+    case 6: v = dma.nowB >> 8; break;
+  }
+  dmaRdNext(at + 1);
+  return v & 0xFF;
+}
+static void dmaDone(int n, int a, int b) { dma.ended = 1; dma.moved = 1; dma.count = n; dma.nowA = a; dma.nowB = b; }
 static uint8_t *sramPage(int p);
 static void qpush(int act) { if (dma.qn < 64) { dma.q[(dma.qh + dma.qn) & 63] = act; dma.qn++; } }
 static void qunshift(int act) { if (dma.qn < 64) { dma.qh = (dma.qh - 1) & 63; dma.q[dma.qh] = act; dma.qn++; } }
@@ -760,6 +794,7 @@ static void dmaByte(int v, int port) {
       case Q_W16HI: dma.w16[dma.w16sel] = (dma.w16[dma.w16sel] & 0xFF) | (v << 8); break;
       case Q_TRANSP: dma.transp = v; break;
       case Q_FILL: dma.fillv = v; break;
+      case Q_RDMASK: dma.rdMask = v; dmaRdNext(0); break;
       case Q_ALO: dma.a = (dma.a & 0xFF00) | v; break;
       case Q_AHI: dma.a = (dma.a & 0xFF) | (v << 8); break;
       case Q_LLO: dma.len = (dma.len & 0xFF00) | v; break;
@@ -805,9 +840,13 @@ static void dmaByte(int v, int port) {
     case 0xF7: qpush(Q_FILL); return;
     case 0xFB: return;                    // (an earlier copy-the-hidden-screen: gone)
   }
-  if (v == 0xC3) { dma.flags = dma.extA = dma.extB = dma.transp = dma.fillv = 0; memset(dma.w16, 0, sizeof dma.w16); return; }   // reset
-  if (v == 0xCF) { dma.ca = dma.a; dma.cb = dma.bAddr; dma.cextA = dma.extA; dma.cextB = dma.extB; return; }      // load
-  if (v == 0xBB) { qpush(Q_NOP); return; }                            // read mask
+  if (v == 0xC3) { dma.flags = dma.extA = dma.extB = dma.transp = dma.fillv = 0; memset(dma.w16, 0, sizeof dma.w16); dma.ended = dma.moved = 0; return; }   // reset
+  if (v == 0xCF) { dma.ca = dma.a; dma.cb = dma.bAddr; dma.cextA = dma.extA; dma.cextB = dma.extB; dma.ended = dma.count = 0; dma.nowA = dma.ca; dma.nowB = dma.cb; return; }      // load
+  if (v == 0xD3) { dma.ended = dma.count = 0; return; }               // continue
+  if (v == 0x8B) { dma.ended = dma.moved = 0; return; }               // the status as after a reset
+  if (v == 0xBF) { dma.rdAt = 0; return; }                            // read the status next
+  if (v == 0xA7) { dmaRdNext(0); return; }                            // read from the mask's first
+  if (v == 0xBB) { qpush(Q_RDMASK); return; }                         // read mask
   if (v == 0x87 && (dma.flags & 0x0F)) {                              // enable, the zxnDDMA's way
     int phys = dma.flags & 1, twoD = dma.flags & 2, transp = dma.flags & 4, fill = dma.flags & 8;
     int amask = phys ? 0x3FFFFF : 0xFFFF;
@@ -829,7 +868,7 @@ static void dmaByte(int v, int port) {
       ra = (ra + dma.w16[2]) & amask; rb = (rb + dma.w16[3]) & amask;
     }
     #undef STEP
-    inDma = 0;
+    inDma = 0; dmaDone(rowLen, ra & 0xFFFF, rb & 0xFFFF);
     return;
   }
   if (v == 0x87) {                                                     // enable: the whole block, at once
@@ -842,7 +881,7 @@ static void dmaByte(int v, int port) {
       sa = (sa + STEP(dma.aMode)) & 0xFFFF; sb = (sb + STEP(dma.bMode)) & 0xFFFF;
     }
     #undef STEP
-    inDma = 0;
+    inDma = 0; dmaDone(dma.len, sa, sb);
   }
 }
 
@@ -863,11 +902,17 @@ static int regEmulated(int r) {
   for (size_t i = 0; i < sizeof R; i++) if (R[i] == r) return 1;
   return 0;
 }
+// Which palette a layer shows, and the colour behind them all, may change down the picture (Get Out of Dodge: the copper
+// swaps Layer 2's palette below its 3D window). A line has what was set by the end of its 256 pixels and border; what's
+// set after that is the next line's
+static int inCopper;
+static void lineShown(int r, uint8_t v) { if ((inCopper ? copT : t) - lineStartT < 288 * 4) (r == 0x43 ? line43 : line4A)[line < 312 ? line : 0] = v; }
 static void nextreg(int r, uint8_t v) {
   if (dbg && once(seenReg, r)) DBG("nextreg %02X = %02X (first write)%s", r, v, regEmulated(r) ? "" : "  << not emulated");
   if (dbg) { static const char *rl; static int rlInit; if (!rlInit) { rlInit = 1; rl = getenv("NEXRUN_REGLOG"); }   // ("1A,1C": every write to those)
     if (rl) { char hx[4]; snprintf(hx, sizeof hx, "%02X", r); if (strstr(rl, hx)) DBG("nextreg %02X = %02X at %04X", r, v, pc); } }
   int old = reg[r];
+  if (r == 0x43 || r == 0x4A) lineShown(r, v);
   reg[r] = v;
   if (r == 0x07) cpuShiftUpdate();
   if (((r >= 0xB8 && r <= 0xBB) || r == 0x0A || r == 0x06 || r == 0x03 || r == 0x05) && dbg) { static int nb; if (nb++ < 20) DBG("nextreg %02X = %02X at %04X", r, v, pc); }
@@ -884,7 +929,14 @@ static void nextreg(int r, uint8_t v) {
     case 0xC8: case 0xCA: break;
     case 0xC9: ctcStatus &= ~v; ctcPend &= ~v; break;                    // (the CTC's status, cleared)
     case 0x8C: if (osMode) romSelect(); break;                           // the alternate ROM (NextZXOS)
-    case 0x03: if ((v & 7) == 7) cfgMode = 1; else if (v & 7) cfgMode = 0; ovlUpdate(); break;
+    case 0x03:
+      // the display timing (bits 6-4 with bit 7, unless bit 3 has locked it; bit 3 turns the lock on and off) and, in
+      // config mode, the machine (bits 2-0). Read back so: a program may insist on the +3's, 3, as NextZXOS has it
+      if ((v & 0x80) && !(v & 8) && !(old & 8)) { int tm = (v >> 4) & 7; old = (old & ~0x70) | ((tm == 0 ? 1 : tm > 4 ? 3 : tm) << 4); }
+      old ^= v & 8;
+      if (cfgMode && (v & 7) >= 1 && (v & 7) <= 4) old = (old & ~7) | (v & 7);
+      reg[3] = old & 0x7F;
+      if ((v & 7) == 7) cfgMode = 1; else if (v & 7) cfgMode = 0; ovlUpdate(); break;
     case 0x02:
       if (dbg && (v & 4)) { static int nr; if (nr++ < 40) DBG("nextreg 02 = %02X (was %02X), DivMMC %s, at %04X", v, old, divAuto ? "paged in: NMI refused" : "out", pc); }
       if (!(v & 0x80) && (old & 0x80) && wifi) wifi->restart();         // (bit 7: the ESP held in reset, then let go)
@@ -943,6 +995,7 @@ static uint8_t nextreg_rd(int r) {
   // Vortex 3.03 for its zxnDMA)
   if (r == 0x00) return 0x0A;
   if (r == 0x01) return 0x33;
+  if (r == 0x03) return reg[3] | (pal9 >= 0 ? 0x80 : 0);   // (bit 7: half way through a 0x44 pair)
   if (r == 0x0E) return 0x00;
   if (r == 0x07) return (cpuSpeed() << 4) | (cpuForce >= 0 ? cpuForce : reg[0x07] & 3);   // (bits 5-4: the speed in force; 1-0 the one asked for, or the players' forced one: NextZXOS shows it)
   if (r == 0xC4) return ((reg[0x22] & 4) ? 0 : 1) | (reg[0x22] & 2);
@@ -1065,7 +1118,8 @@ static int wrOvl(uint16_t a, uint8_t v) {  // 1 if it went to an overlay
 }
 
 // ---------- the Raspberry Pi's side: its UART, and the Next's SPI slave ----------
-// What a program sends the Pi's shell down the UART, a line at a time (nx_pi_line takes it). Nothing answers.
+// What a program sends the Pi's shell down the UART, a line at a time (nx_pi_line takes it). Nothing answers, unless
+// there's a shell (nx_pi_uart).
 static int uartSel; static char piBuf[256], piLn[256]; static int piN; static volatile int piLnReady;
 static void piByte(uint8_t v) {
   if (v != 10 && v != 13) { if (piN < (int)sizeof piBuf - 1) piBuf[piN++] = v; return; }
@@ -1074,53 +1128,61 @@ static void piByte(uint8_t v) {
   if (!piLnReady) { memcpy(piLn, piBuf, sizeof piLn); __sync_synchronize(); piLnReady = 1; }
 }
 int nx_pi_line(char *out, size_t n) { if (!piLnReady) return 0; snprintf(out, n, "%s", piLn); __sync_synchronize(); piLnReady = 0; return 1; }
-// UART 0, the ESP-01's: 512 bytes in and 64 out, a byte each 10 bits' time (8N1) at the speed the prescaler sets. What
-// comes with 512 waiting is lost, as on the Next; at a speed not the ESP's own (within 5%), what's heard is rubbish.
-// (Not emulated: its interrupts, nextreg 0xC6, and its flow control and framing, port 0x163B.)
-static struct { uint8_t in[512], out[64]; unsigned inI, inO, outI, outO; int64_t inT, outT, msT; int presc, lost, frame; } u0;
-static int uPresc1, uFrame1;               // (the Pi's UART's settings: kept, to be read back)
-void nx_wifi(const nx_wifi_t *dev) { wifi = dev; memset(&u0, 0, sizeof u0); u0.presc = 243; u0.frame = 0x18; u0.inT = u0.msT = t; }   // (115200 baud, as NextZXOS leaves it)
-static int uartClash(void) {               // are the two ends at different speeds?
+// The UARTs: 0 the ESP-01's, 1 the Pi's, each when there's something on it. 512 bytes in and 64 out, a byte each 10 bits'
+// time (8N1) at the speed the prescaler sets. What comes with 512 waiting is lost, as on the Next; at a speed not the
+// other end's own (within 5%), what's heard is rubbish.
+// (Not emulated: their interrupts, nextreg 0xC6, and their flow control and framing, port 0x163B.)
+typedef struct { uint8_t in[512], out[64]; unsigned inI, inO, outI, outO; int64_t inT, outT, msT; int presc, lost, frame; const nx_wifi_t *dev; } uart_t;
+static uart_t ua[2];
+static void uartOn(int i, const nx_wifi_t *dev) { uart_t *u = &ua[i]; memset(u, 0, sizeof *u); u->dev = dev; u->presc = 243; u->frame = 0x18; u->inT = u->msT = t; }   // (115200 baud, as NextZXOS leaves it)
+void nx_wifi(const nx_wifi_t *dev) { wifi = dev; uartOn(0, dev); }
+void nx_pi_uart(const nx_wifi_t *dev) { uartOn(1, dev); }
+static int uartClash(const uart_t *u) {    // are the two ends at different speeds?
   static const int F[8] = { 28000000, 28571429, 29464286, 30000000, 31000000, 32000000, 33000000, 27000000 };
-  int64_t mine = F[reg[0x11] & 7] / (u0.presc ? u0.presc : 1), its = wifi->speed(), d = mine > its ? mine - its : its - mine;
+  int64_t mine = F[reg[0x11] & 7] / (u->presc ? u->presc : 1), its = u->dev->speed(), d = mine > its ? mine - its : its - mine;
   return d * 20 > its;
 }
 // (nx_debug, with NEXRUN_UARTLOG set: what goes each way, a line at a time, with the Next's own time)
-static void uartLog(int in, uint8_t v) {
-  static int on = -1; static char ln[2][200]; static int n[2]; if (on < 0) on = getenv("NEXRUN_UARTLOG") != NULL;
+static void uartLog(int i, int in, uint8_t v) {
+  static int on = -1; static char ln[4][200]; static int n[4]; if (on < 0) on = getenv("NEXRUN_UARTLOG") != NULL;
   if (!on) return;
-  if (v >= 32 && v < 127) ln[in][n[in]++] = (char)v; else n[in] += snprintf(ln[in] + n[in], 8, v == 13 ? "\\r" : v == 10 ? "\\n" : "<%02X>", v);
-  if (v == 10 || n[in] > 180) { ln[in][n[in]] = 0; n[in] = 0; DBG("%9.2f ms  %s  %s", (double)t / 28000, in ? "ESP -> Next" : "Next -> ESP", ln[in]); }
+  int k = i * 2 + in;
+  if (v >= 32 && v < 127) ln[k][n[k]++] = (char)v; else n[k] += snprintf(ln[k] + n[k], 8, v == 13 ? "\\r" : v == 10 ? "\\n" : "<%02X>", v);
+  if (v == 10 || n[k] > 180) { ln[k][n[k]] = 0; n[k] = 0; DBG("%9.2f ms  %s %s  %s", (double)t / 28000, i ? "Pi " : "ESP", in ? "-> Next" : "<- Next", ln[k]); }
 }
 static void uartRun(void) {                // up to now: at each line, and when the program looks
-  if (!wifi) return;
-  int64_t bt = (u0.presc > 8 ? u0.presc : 8) * 10;
-  while (u0.outI != u0.outO && u0.outT <= t) { uint8_t v = u0.out[u0.outO++ & 63]; if (dbg) uartLog(0, v); wifi->put(uartClash() ? v ^ 0xA5 : v); u0.outT += bt; }
-  while (u0.msT <= t) { wifi->tick(); u0.msT += 28000; }
-  while (u0.inT <= t) {
-    int v = wifi->get(); if (v < 0) { u0.inT = t; break; }
-    if (uartClash()) v ^= 0xA5;
-    if (dbg) uartLog(1, (uint8_t)v);
-    if (u0.inI - u0.inO < 512) u0.in[u0.inI++ & 511] = (uint8_t)v; else { if (!u0.lost) DBG("the ESP's UART: a byte lost (512 waiting, not read)"); u0.lost = 1; }
-    u0.inT += bt;
+  for (int i = 0; i < 2; i++) {
+    uart_t *u = &ua[i]; if (!u->dev) continue;
+    int64_t bt = (u->presc > 8 ? u->presc : 8) * 10;
+    while (u->outI != u->outO && u->outT <= t) { uint8_t v = u->out[u->outO++ & 63]; if (dbg) uartLog(i, 0, v); u->dev->put(uartClash(u) ? v ^ 0xA5 : v); u->outT += bt; }
+    while (u->msT <= t) { u->dev->tick(); u->msT += 28000; }
+    while (u->inT <= t) {
+      int v = u->dev->get(); if (v < 0) { u->inT = t; break; }
+      if (uartClash(u)) v ^= 0xA5;
+      if (dbg) uartLog(i, 1, (uint8_t)v);
+      if (u->inI - u->inO < 512) u->in[u->inI++ & 511] = (uint8_t)v; else { if (!u->lost) DBG("the %s's UART: a byte lost (512 waiting, not read)", i ? "Pi" : "ESP"); u->lost = 1; }
+      u->inT += bt;
+    }
   }
 }
 static uint8_t uartStatus(void) {
-  if (uartSel || !wifi) return 0x10;       // (nothing come in, its way out empty)
+  uart_t *u = &ua[uartSel != 0];
+  if (!u->dev) return 0x10;                // (nothing come in, its way out empty)
   uartRun();
-  unsigned in = u0.inI - u0.inO, out = u0.outI - u0.outO;
-  uint8_t v = (in ? 1 : 0) | (out >= 64 ? 2 : 0) | (u0.lost ? 4 : 0) | (in >= 384 ? 8 : 0) | (out ? 0 : 0x10);
-  u0.lost = 0; return v;
+  unsigned in = u->inI - u->inO, out = u->outI - u->outO;
+  uint8_t v = (in ? 1 : 0) | (out >= 64 ? 2 : 0) | (u->lost ? 4 : 0) | (in >= 384 ? 8 : 0) | (out ? 0 : 0x10);
+  u->lost = 0; return v;
 }
-static uint8_t uartIn(void) { if (uartSel || !wifi) return 0; uartRun(); return u0.inI != u0.inO ? u0.in[u0.inO++ & 511] : 0; }
+static uint8_t uartIn(void) { uart_t *u = &ua[uartSel != 0]; if (!u->dev) return 0; uartRun(); return u->inI != u->inO ? u->in[u->inO++ & 511] : 0; }
 static void uartOut(uint8_t v) {
-  if (!wifi) return;
+  uart_t *u = &ua[uartSel != 0];
+  if (!u->dev) { if (uartSel) piByte(v); return; }
   uartRun();
-  if (u0.outI - u0.outO >= 64) return;     // (full: lost)
-  if (u0.outI == u0.outO) u0.outT = t + (u0.presc > 8 ? u0.presc : 8) * 10;
-  u0.out[u0.outI++ & 63] = v;
+  if (u->outI - u->outO >= 64) return;     // (full: lost)
+  if (u->outI == u->outO) u->outT = t + (u->presc > 8 ? u->presc : 8) * 10;
+  u->out[u->outI++ & 63] = v;
 }
-static void uartSpeed(int mask, int v) { int *p = uartSel ? &uPresc1 : &u0.presc; uartRun(); *p = (*p & ~mask) | v; }
+static void uartSpeed(int mask, int v) { uartRun(); int *p = &ua[uartSel != 0].presc; *p = (*p & ~mask) | v; }
 // The SPI slave of the KS2's and KS3's cores (pi_debug_control): the Pi reads and writes the Next's memory and nextregs
 // through it while the Z80 runs. It is on with nextreg 0xA0 bit 1. One call is one transaction, chip select low from its
 // first byte to its last; the answers come as many bytes late as the hardware's. Called from another thread, and, as on
@@ -1160,18 +1222,60 @@ void nx_spi_slave(const uint8_t *tx, uint8_t *rx, size_t n) {
   __sync_synchronize();
 }
 
+// ---------- the tape in the Pi (nx_tape) ----------
+#define EAR_READS 300                      // (reads of port 0xFE in a frame that mean listening: a loader's are 1000 or more, the keyboard's 8)
+static uint32_t *tape; static size_t tapeN, tapeI; static double tapeEnd, tapePer; static int tapeGo, earReads, earHeard;
+void nx_tape(uint32_t *signal, size_t n, double speed) {
+  if (tape != signal) free(tape);
+  tape = n ? signal : NULL; tapeN = n; tapeI = 0; tapeGo = 0; earReads = earHeard = 0; tapePer = 8 / (speed > 0 ? speed : 1);   // (t is in 28ths of a microsecond)
+}
+static size_t tapeI0; static double tapeEnd0; static int tapeGo0, tapeHeard;   // (where it was as the frame began, for its sound)
+void nx_tape_sound(int on) { tapeHeard = on; }
+// a T-state of it, in the core's time. NextZXOS has the tape made for the speed it set; with another forced (nx_set_speed), it's as much faster
+static double tapeT(void) {
+  static const double F[] = { 1, 2, 4, 6.57 };          // (how much faster code runs: 28 MHz waits for the memory)
+  return cpuForce >= 0 ? tapePer * F[reg[0x07] & 3] / F[cpuForce] : tapePer;
+}
+int nx_tape_on(void) { return tape && tapeGo && earHeard >= EAR_READS; }
+static int ear(void) {
+  if (!tape || !(reg[0xA2] & 1)) return 1;
+  earReads++;
+  if (!tapeGo) { if (earReads < EAR_READS) return 0; tapeGo = 1; tapeEnd = (double)t + (tape[tapeI] & 0x3FFFFFFF) * tapeT(); DBG("the tape: started"); }
+  while (tapeEnd <= (double)t) {
+    if (++tapeI >= tapeN) { DBG("the tape: its end"); nx_tape(NULL, 0, 1); return 1; }
+    if (tape[tapeI] & 0x40000000) { if (tapeI + 1 < tapeN) { tapeI++; tapeGo = 0; earReads = 0; DBG("the tape: stopped"); return 0; } continue; }
+    tapeEnd += (tape[tapeI] & 0x3FFFFFFF) * tapeT();
+  }
+  return tape[tapeI] >> 31;
+}
+
+// its sound, for the frame just run: the signal, evened out over each sample (at 28 MHz it changes faster than they go by)
+static void tapeSound(float *buf, int n, double from, double len) {
+  if (!tapeHeard || !tape || !tapeGo || !tapeGo0 || (earReads < EAR_READS && earHeard < EAR_READS)) return;
+  size_t i = tapeI0; double end = tapeEnd0, at = from;
+  for (int k = 0; k < n; k++) {
+    double to = from + (k + 1) * len / n, sum = 0;
+    while (at < to) {
+      while (end <= at) { if (++i >= tapeN || (tape[i] & 0x40000000)) return; end += (tape[i] & 0x3FFFFFFF) * tapeT(); }
+      double e = end < to ? end : to; sum += (e - at) * (tape[i] >> 31 ? 1 : -1); at = e;
+    }
+    buf[k] += (float)(sum * n / len * 0.15);
+  }
+}
+
 // ---------- ports ----------
 static uint8_t inp(uint16_t port) {
   int lo = port & 0xFF;
-  if (!(lo == 0xFE || port == 0x253B || port == 0x243B || lo == 0x1F || lo == 0x37 || port == 0xFBDF || port == 0xFFDF || port == 0xFADF)) sideFx++;
+  if (!((lo == 0xFE && !tape) || port == 0x253B || port == 0x243B || lo == 0x1F || lo == 0x37 || port == 0xFBDF || port == 0xFFDF || port == 0xFADF)) sideFx++;
   if (port == 0x253B) return nextreg_rd(regSel);
   if (port == 0x243B) return regSel;       // (the register selected: an interrupt saves it so, and puts it back)
-  if (lo == 0xFE) { int v = 0xFF, hi = port >> 8; for (int i = 0; i < 8; i++) if (!(hi & (1 << i))) v &= keys[i]; return v | 0xE0; }
+  if (lo == 0xFE) { int v = 0xFF, hi = port >> 8; for (int i = 0; i < 8; i++) if (!(hi & (1 << i))) v &= keys[i]; return (v & 0x1F) | 0xA0 | ear() << 6; }
   if (port == 0xFBDF) return mouseX & 0xFF;
   if (port == 0xFFDF) return mouseY & 0xFF;
   if (port == 0xFADF) return mouseB;
   if (lo == 0x1F) return joy;
   if (lo == 0x37) return 0;                // (the second Kempston joystick: nothing held)
+  if (lo == 0x6B || lo == 0x0B) return dmaRead();
   if (lo == 0xEB) return sdRead();
   if ((port & 0xF8FF) == 0x183B) return ctcRead((port >> 8) & 7);
   if (port == 0xFFFD || (lo == 0xFD && (port & 0xC002) == 0xC000)) return ay[ayChipN].r[ay[ayChipN].sel];
@@ -1179,8 +1283,8 @@ static uint8_t inp(uint16_t port) {
   if (lo == 0xE3) return divE3;
   if (port == 0x133B) return uartStatus();
   if (port == 0x143B) return uartIn();
-  if (port == 0x153B) return uartSel | (((uartSel ? uPresc1 : u0.presc) >> 14) & 7);
-  if (port == 0x163B) return uartSel ? uFrame1 : u0.frame;
+  if (port == 0x153B) return uartSel | ((ua[uartSel != 0].presc >> 14) & 7);
+  if (port == 0x163B) return ua[uartSel != 0].frame;
   if (dbg && once(seenIn, port)) DBG("IN from port %04X: not emulated (0xFF), at %04X", port, pc);
   return 0xFF;
 }
@@ -1201,8 +1305,8 @@ static void outp(uint16_t port, uint8_t v) {
   if ((port & 0xF8FF) == 0x183B) { ctcWrite((port >> 8) & 7, v); return; }
   if (port == 0x153B) { uartSel = v & 0x40; if (v & 0x10) uartSpeed(7 << 14, (v & 7) << 14); return; }   // (bit 6: the Pi's UART, else the ESP's; bit 4: the prescaler's top 3 bits)
   if (port == 0x143B) { if (v & 0x80) uartSpeed(0x7F << 7, (v & 0x7F) << 7); else uartSpeed(0x7F, v); return; }
-  if (port == 0x163B) { if (uartSel) uFrame1 = v & 0x7F; else { if (v & 0x80) u0.inO = u0.inI, u0.outO = u0.outI; u0.frame = v & 0x7F; } return; }   // (bit 7: its buffers emptied)
-  if (port == 0x133B) { if (uartSel) piByte(v); else uartOut(v); return; }
+  if (port == 0x163B) { uart_t *u = &ua[uartSel != 0]; if (v & 0x80) u->inO = u->inI, u->outO = u->outI; u->frame = v & 0x7F; return; }   // (bit 7: its buffers emptied)
+  if (port == 0x133B) { uartOut(v); return; }
   if (lo == 0xFE) { border = v & 7; if (((v >> 4) & 1) != beep) { beep = (v >> 4) & 1; dacWrite(0, 0); } return; }   // (bit 4: the beeper)
   if (reg[0x08] & 8) {                     // the four 8-bit DACs (nextreg 0x08 bit 3): Soundrive's ports, Specdrum's, Covox's
     int m = 0;
@@ -1673,6 +1777,7 @@ int nx_load(const uint8_t *nex, size_t len, const char *savedir) {
   nmiWant = divAuto = nmiStackless = 0; memset(copper, 0, sizeof copper); copIdx = copPC = copMode = 0; copMsb = -1; copDirty = 1; copT = 0;
   // (MAPRAM off, as a real NextZXOS 2.06 boot leaves it; DivMMC's ROM is NextZXOS's enNxtmmc.rom, whose NMI at 0x0066 is
   // push af / pop af / retn: esxDOS itself is done here at RST 8, not by that ROM)
+  reg[3] = 0x33;                           // (the +3's timing, and the machine: as the Next starts)
   divE3 = 0; cfgMode = 0; memset(divRom, 0, sizeof divRom); memset(sramMisc, 0, sizeof sramMisc);
   divRom[0x66] = 0xF5; divRom[0x67] = 0xF1; divRom[0x68] = 0xED; divRom[0x69] = 0x45;
   palIdx = 0; pal9 = -1; regSel = 0;
@@ -1680,11 +1785,11 @@ int nx_load(const uint8_t *nex, size_t len, const char *savedir) {
   memcpy(clipL2, cl2, sizeof cl2); memcpy(clipSpr, csp, sizeof csp); memcpy(clipUla, cul, sizeof cul); memcpy(clipTm, ctm, sizeof ctm);
   clipIL2 = clipISpr = clipIUla = clipITm = 0; clipL2Set = 0;
   l2on = 0; sprN = sprB = patA = sprNR = 0; memset(spr, 0, sizeof spr); memset(pat, 0, sizeof pat);
-  nx_wifi(NULL); uPresc1 = 243; uFrame1 = 0x18;
+  nx_wifi(NULL); nx_pi_uart(NULL); nx_tape(NULL, 0, 1);
   uartSel = piN = 0; piLnReady = 0; piQOut = piQIn;
   memset(keys, 0xFF, sizeof keys); mouseX = mouseY = 0; mouseB = 0xFF; mAccX = mAccY = 0; mWant = mUsed = 0; memset(mHold, 0, sizeof mHold); joy = 0;
   ay_reset(); memset(dac, 0x80, sizeof dac); dacUsed = dacN = beep = 0; dacLevel = dacAtStart = 0;
-  memset(&dma, 0, sizeof dma); dma.dir = 1; dma.aMode = 1; dma.bMode = 1;
+  memset(&dma, 0, sizeof dma); dma.dir = 1; dma.aMode = 1; dma.bMode = 1; dma.rdMask = 0x7F;
   // (a second game in the same process: the last one's files and open handles go)
   while (files) { file_t *p = files; files = p->next; free(p->data); free(p); }
   for (int i = 0; i < MAX_OPEN; i++) if (openf[i].used) { free(openf[i].data); if (openf[i].fp) fclose(openf[i].fp); }
@@ -1694,7 +1799,7 @@ int nx_load(const uint8_t *nex, size_t len, const char *savedir) {
   gameDir[0] = 0;
   if (sdFile) { fclose(sdFile); sdFile = NULL; } vfat_close(); sdCard = 0; sdSel = sdCmdN = sdOutN = sdOutI = 0; sdStreamBlock = -1; sdStrm = 0;
   a = f = 0xFF; b = c = d = e = h = l = 0; a_ = f_ = b_ = c_ = d_ = e_ = h_ = l_ = 0;
-  ix = iy = sp = 0xFFFF; pc = ir = iff1 = iff2 = im = halted = eiwait = 0; rr = 0; t = 0; irqWant = 0;
+  ix = iy = sp = 0xFFFF; pc = ir = iff1 = iff2 = im = halted = eiwait = 0; rr = 0; r7 = 0; t = lineAt = 0; irqWant = 0;
   memset(ctc, 0, sizeof ctc); ctcPend = ctcStatus = 0; ctcNextT = INT64_MAX; irqInService = 0;
 
   const uint8_t *hd = nex;
@@ -1811,6 +1916,7 @@ struct nx_snap {
   uint8_t spr[128 * 5], pat[16384];
   uint8_t l2[L2_LEN]; int l2len;          // (l2len: how much of Layer 2's 80K is inside the RAM)
   uint8_t tm[TM_LEN];
+  uint8_t r43[NX_H], r4A[NX_H];           // nextregs 0x43 and 0x4A on each row
   uint8_t r70[NX_H];                      // nextreg 0x70 on each row (Atic Atac fades its story text by changing the palette offset line by line)
   uint8_t ula[2][6912], ula1[6912]; int border, shadow, frame, timex;   // (ula1: 0x6000 on, Timex's second screen)   // the ULA screens (banks 5 and 7), which one, the border, for FLASH
 };
@@ -1826,7 +1932,7 @@ void nx_snapshot(nx_snap_t *s) {
   memcpy(s->ula[0], ram + 5 * 16384, 6912); memcpy(s->ula[1], ram + 7 * 16384, 6912);
   s->border = border; s->shadow = (p7FFD >> 3) & 1; s->frame = dbgFrame; s->timex = pFF;
   if (pFF & 7) memcpy(s->ula1, ram + (s->shadow ? 7 : 5) * 16384 + 0x2000, sizeof s->ula1);
-  for (int y = 0; y < NX_H; y++) s->r70[y] = lineR70[(y - 32 + LINES) % LINES];
+  for (int y = 0; y < NX_H; y++) { int l = (y - 32 + LINES) % LINES; s->r70[y] = lineR70[l]; s->r43[y] = line43[l]; s->r4A[y] = line4A[l]; }
 }
 
 static uint32_t out[NX_W * NX_H];
@@ -1868,11 +1974,11 @@ static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk, int yFrom, 
   int order = (reg[0x15] >> 2) & 7, sprOn = reg[0x15] & 1, sprZeroTop = reg[0x15] & 0x40;
   int trans = reg[0x14], sprT = reg[0x4B] & 15, tmT = reg[0x4C] & 15;
   int tmOn = reg[0x6B] & 0x80, tmMap = (((reg[0x6E] & 0x80) ? 7 : 5) << 14) + ((reg[0x6E] & 0x3F) << 8), tmTiles = (((reg[0x6F] & 0x80) ? 7 : 5) << 14) + ((reg[0x6F] & 0x3F) << 8);   // (bit 7: bank 7, not 5)
-  uint32_t fall = rgb[(reg[0x4A] << 1) | ((reg[0x4A] >> 1) & 1)];
   int lx1 = clipL2[0], lx2 = clipL2[1], ly1 = clipL2[2], ly2 = clipL2[3];
   int tx1 = clipTm[0], tx2 = clipTm[1], ty1 = clipTm[2], ty2 = clipTm[3];
   // each layer's palette in use: the first or the second (0x43 bits 1-3: ULA, Layer 2, sprites; 0x6B bit 4: tilemap)
-  const uint16_t *pU = pal[(reg[0x43] & 2) ? 4 : 0], *pL2 = pal[(reg[0x43] & 4) ? 5 : 1], *pS = pal[(reg[0x43] & 8) ? 6 : 2], *pT = pal[(reg[0x6B] & 0x10) ? 7 : 3];
+  // (0x43's are each row's own, as is the colour behind them)
+  const uint16_t *pT = pal[(reg[0x6B] & 0x10) ? 7 : 3];
   int l2mode = (reg[0x70] >> 4) & 3;
   int tmsx = ((reg[0x2F] & 3) << 8) | reg[0x30], tmsy = reg[0x31];
   int ulaOn = !(reg[0x68] & 0x80), ulaSx = reg[0x26], ulaSy = reg[0x27];
@@ -1881,7 +1987,6 @@ static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk, int yFrom, 
   // hi-res, 512 across (the columns' bytes from each screen in turn), in one ink and its opposite as paper
   int tmxMode = S->timex & 7, tmxHi = tmxMode & 4, tmxHc = !tmxHi && (tmxMode & 2), tmxS1 = !tmxHi && !tmxHc && (tmxMode & 1);
   const uint8_t *um1 = S->ula1;
-  int tmxInk = pU[(S->timex >> 3) & 7], tmxPaper = pU[16 + (~S->timex >> 3 & 7)];
   int hw = wideOk && ((tmOn && (reg[0x6B] & 0x40)) || (S->l2on && l2mode == 2) || (ulaOn && tmxHi)) ? 2 : 1;   // (2: 640 across)
   (void)l2bank;      // (Layer 2's bank: the snapshot has its 80K already)
   // the visible sprites, nearest-numbered last when sprite 0 is on top (so they're drawn over the rest)
@@ -1934,6 +2039,10 @@ static int renderSnap(const nx_snap_t *S, uint32_t *out, int wideOk, int yFrom, 
   else if (reg[0x15] & 0x20) { sx1 = S->clipSpr[0] * 2; sx2 = S->clipSpr[1] * 2 + 1; sy1 = S->clipSpr[2]; sy2 = S->clipSpr[3]; }
   int fast = hw == 1 && order < 6 && !sprTint && (l2mode < 2 || !l2on) && !(tmOn && (reg[0x6B] & 0x40)) && !(ulaOn && tmxHi);
   for (int y = yFrom; y < yTo; y++) {
+    const int r43 = S->r43[y], r4A = S->r4A[y];
+    const uint16_t *pU = pal[(r43 & 2) ? 4 : 0], *pL2 = pal[(r43 & 4) ? 5 : 1], *pS = pal[(r43 & 8) ? 6 : 2];
+    const uint32_t fall = rgb[(r4A << 1) | ((r4A >> 1) & 1)];
+    const int tmxInk = pU[(S->timex >> 3) & 7], tmxPaper = pU[16 + (~S->timex >> 3 & 7)];
     for (int x = 0; x < NX_W; x++) sprLine[x] = -1;
     for (int i = 0; i < nv && y >= sy1 && y <= sy2; i++) {
       int n = vis[i];
@@ -2222,6 +2331,7 @@ void nx_sound(float *buf, int n, int rate) {
       buf[i] += lv;
     }
   }
+  tapeSound(buf, n, (double)frameT0, (double)LINES * LINE_T);
 }
 
 // ---------- a frame ----------
@@ -2261,7 +2371,7 @@ static void copperEvent(void) {
     else copT = (v == vline()) ? lineStartT + hT : lineStartT + LINE_T;           // (look again then)
     return;
   }
-  nextreg((ins >> 8) & 0x7F, ins & 0xFF);
+  inCopper = 1; nextreg((ins >> 8) & 0x7F, ins & 0xFF); inCopper = 0;
   copT += 2; copPC = (copPC + 1) & 0x3FF;
   copSchedule();
 }
@@ -2272,9 +2382,10 @@ void nx_frame(void) {
   if (osMode) vfat_tick();                 // (NextZXOS's second card: written back once it's quiet)
   while (ayDone < ayN) ayApply(ayDone++);
   ayN = ayDone = 0;
-  dacAtStart = dacLevel; dacN = 0; frameT0 = t;   // (the DACs: what this frame sets them to, for nx_sound after it)
+  dacAtStart = dacLevel; dacN = 0; frameT0 = t; earHeard = earReads; earReads = 0; tapeI0 = tapeI; tapeEnd0 = tapeEnd; tapeGo0 = tapeGo;   // (the DACs: what this frame sets them to, for nx_sound after it)
   dbgFrame++;
   if (dbg) { static int at = -2; if (at == -2) { const char *e = getenv("NEXRUN_RINGAT"); at = e ? atoi(e) : -1; } if (at >= 0 && dbgFrame == at) { ringFrom = 0; dbgRing(); } }
+  { int tm = (reg[3] >> 4) & 7; if (tm == 2 || tm == 3) { frameLines = 311; lineT = 228 * 8; } else { frameLines = 312; lineT = 224 * 8; } }
   for (line = 0; line < LINES; line++) {
     // the frame interrupt on line 248 (unless 0x22 bit 2 turns it off), and the line interrupt (0x22 bit 1, its line
     // in 0x22 bit 0 and 0x23), each for that line; the source picks the vector in the Next's own IM2 mode (0xC0 bit 0)
@@ -2283,8 +2394,9 @@ void nx_frame(void) {
     if (line == lineInt) { irqWant = 1; irqSource = 0; }
     else if (line == IRQ_LINE && !(reg[0x22] & 4)) { irqWant = 1; irqSource = 11; }
     else if (line == IRQ_LINE + 1 || line == lineInt + 1) irqWant = 0;
+    line43[line] = reg[0x43]; line4A[line] = reg[0x4A];
     if (line == snapLine) nx_snapshot(atLine);
-    if (copMode == 3 && line == 0) { copPC = 0; copT = t; copSchedule(); }   // (mode 3: from the start each frame)
+    if (copMode == 3 && line == 0) { copPC = 0; copT = lineAt; copSchedule(); }   // (mode 3: from the start each frame)
     if (piQIn != piQOut) piRegs();
     uartRun();
     z80_run(LINE_T);

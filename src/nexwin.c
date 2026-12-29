@@ -14,6 +14,7 @@
 #include <string.h>
 #include "nextcore.h"
 #include "nextpi.h"
+#include "pishell.h"
 #include "nextmp3.h"
 #include "esp.h"
 
@@ -34,17 +35,41 @@ static void setupKeys(void) {
   for (char c = '0'; c <= '9'; c++) { char n[2] = { c, 0 }; bindVk(c, n, NULL); }
   bindVk(VK_SPACE, "space", NULL); bindVk(VK_RETURN, "enter", NULL);
   bindVk(VK_SHIFT, "caps", NULL); bindVk(VK_CONTROL, "symbol", NULL); bindVk(VK_BACK, "caps", "0");
+  for (int i = 0; i < 10; i++) { char n[2] = { (char)('0' + i), 0 }; bindVk(VK_NUMPAD0 + i, n, NULL); }
   bindVk(VK_LEFT, "caps", "5"); bindVk(VK_DOWN, "caps", "6"); bindVk(VK_UP, "caps", "7"); bindVk(VK_RIGHT, "caps", "8");
+}
+// The PC's punctuation keys (and the number pad's): the character the key types in Windows's keyboard layout, as SYMBOL
+// SHIFT and the Spectrum's key for it. With Shift held (? is Shift and /), CAPS SHIFT is let go meanwhile: both shifts
+// together are EXTEND MODE. One at a time: the next key down lets it go first, so quick typing isn't taken as SYMBOL
+// SHIFT and that key.
+static int symVk = -1, symMod, symKey;
+static int isPunct(int vk) { return (vk >= 0xBA && vk <= 0xC0) || (vk >= 0xDB && vk <= 0xDF) || vk == 0xE2 || (vk >= VK_MULTIPLY && vk <= VK_DIVIDE); }
+static void symUp(void) {
+  if (symVk < 0) return;
+  symVk = -1;
+  if (!specHeld[symKey]) nx_key(symKey, 0);
+  if (!specHeld[symMod]) nx_key(symMod, 0);
+  int caps = nx_key_index("caps"); if (specHeld[caps]) nx_key(caps, 1);
+}
+static void symDown(int vk) {
+  BYTE st[256]; memset(st, 0, sizeof st); if (keyDown[VK_SHIFT]) st[VK_SHIFT] = 0x80;
+  WCHAR c[8]; int n = ToUnicode(vk, MapVirtualKeyA(vk, MAPVK_VK_TO_VSC), st, c, 8, 4);   // (4: a dead key isn't kept for the next)
+  int mod, key; if (!n || c[0] > 126 || nx_char_keys(c[0], &mod, &key) || mod != nx_key_index("symbol")) return;
+  symVk = vk; symMod = mod; symKey = key;
+  nx_key(nx_key_index("caps"), 0); nx_key(mod, 1); nx_key(key, 1);
 }
 static void press(int vk, int down) {
   if (vk < 0 || vk > 255 || keyDown[vk] == down) return;
   keyDown[vk] = down;
+  if (down || vk == symVk) symUp();
+  if (isPunct(vk)) { if (down && !keyDown[VK_CONTROL]) symDown(vk); return; }
   for (int i = 0; i < 2; i++) {
     int k = keyBind[vk].k[i]; if (k < 0) continue;
     if (down) { if (specHeld[k]++ == 0) nx_key(k, 1); } else if (specHeld[k] > 0 && --specHeld[k] == 0) nx_key(k, 0);
   }
 }
 static void releaseAll(void) {
+  symUp();
   for (int k = 0; k < 64; k++) if (specHeld[k]) { specHeld[k] = 0; nx_key(k, 0); }
   memset(keyDown, 0, sizeof keyDown);
   nx_joy(0x1F, 0);
@@ -125,14 +150,23 @@ static int pickGame(void) {
   return 1;
 }
 static void speedFromKeys(void); static void speedTitle(void);
+static int piOff;                          // ("pi = none": no Pi)
 static int wifiOff;                         // ("wifi = off" in the .keys file)
 static int speedSet = -1;                   // the CPU speed forced (F3, or the .keys line): -1 the game's own
 static void piLog(const char *l) {           // (the Pi's program, if the game has one: its log, beside nexwin.exe)
   char p[MAX_PATH + 16]; GetModuleFileNameA(NULL, p, MAX_PATH); char *sl = strrchr(p, '\\'); strcpy(sl ? sl + 1 : p, "nextpi-log.txt");
   FILE *f = fopen(p, "a"); if (f) { fputs(l, f); fputc(10, f); fclose(f); }
 }
+static int piLine(const char *l) { return mp3_shell(l, gamePath, piLog); }   // (what the shell doesn't know: an MP3?)
+// the Pi's shell, for a game that sends its Pi program over: always there with pi-qemu, as what it's sent runs in a
+// computer of its own, with none of this one's files or network
+static void piShell(void) {
+  if (piOff || !pi_apart()) return;
+  char t[MAX_PATH + 32]; DWORD n = GetTempPathA(MAX_PATH, t); snprintf(t + n, sizeof t - n, "nexplay-pi/ram");
+  pish_start(t, piLine, piLog);
+}
 static int loadGame(void) {
-  pi_stop(); mp3_stop(); esp_stop();
+  pish_stop(); pi_stop(); mp3_stop(); esp_stop();
   char saves[MAX_PATH + 16]; snprintf(saves, sizeof saves, "%s", gamePath);
   char *sl = strrchr(saves, '\\'), *fs = strrchr(saves, '/'); if (fs > sl) sl = fs;
   if (sl) strcpy(sl + 1, "saves"); else strcpy(saves, "saves");
@@ -148,7 +182,7 @@ static int loadGame(void) {
     if (up) *up = 0; else snprintf(folder, sizeof folder, "..");
     if (nx_load_rom(rom) || nx_boot_os(mmc, gamePath, 1, folder)) { MessageBoxA(win, gamePath, "nexwin: NextZXOS needs enNextZX.rom and enNxtmmc.rom beside the card image", MB_ICONERROR); return 0; }
     speedFromKeys(); nx_set_speed(speedSet); speedTitle(); if (!wifiOff) esp_start(NULL);
-    return 1;
+    piShell(); return 1;
   }
   { // the ROM: %NEXT_ROM%, 48.rom beside nexwin.exe, or beside the game
     char rp[MAX_PATH + 16]; int got = 0; const char *env = getenv("NEXT_ROM");
@@ -159,7 +193,7 @@ static int loadGame(void) {
   if (nx_load_file(gamePath, saves)) { MessageBoxA(win, gamePath, "nexwin: not a .nex (or it can't be read)", MB_ICONERROR); return 0; }
   const char *base = strrchr(gamePath, '\\'); base = base ? base + 1 : gamePath;
   (void)base; speedFromKeys(); nx_set_speed(speedSet); speedTitle(); if (!wifiOff) esp_start(NULL);   // (the title: the game and its CPU speed)
-  { char prog[MAX_PATH + 16]; if (pi_find(gamePath, prog, sizeof prog)) pi_start(prog, "spiserve", piLog); }
+  { char prog[MAX_PATH + 16]; if (!piOff && pi_find(gamePath, prog, sizeof prog)) pi_start(prog, "spiserve", piLog); else piShell(); }
   return 1;
 }
 
@@ -181,7 +215,7 @@ static void speedTitle(void) {
 static void speedFromKeys(void) {           // "speed = 14" in game.keys beside the game
   char path[MAX_PATH + 8]; snprintf(path, sizeof path, "%s", gamePath);
   char *dot = strrchr(path, '.'); if (dot) strcpy(dot, ".keys"); else strcat(path, ".keys");
-  speedSet = -1; wifiOff = 0;
+  speedSet = -1; wifiOff = piOff = 0;
   FILE *fp = fopen(path, "r"); if (!fp) return;
   char ln[256];
   while (fgets(ln, sizeof ln, fp)) {
@@ -190,6 +224,7 @@ static void speedFromKeys(void) {           // "speed = 14" in game.keys beside 
     char k[64] = "", v[64] = ""; sscanf(ln, " %63s", k); sscanf(eq + 1, " %63s", v);
     if (!_stricmp(k, "speed")) speedSet = speedByName(v);
     if (!_stricmp(k, "wifi")) wifiOff = !_stricmp(v, "off") || !_stricmp(v, "none");   // (no ESP-01: esp.c)
+    if (!_stricmp(k, "pi")) piOff = !_stricmp(v, "off") || !_stricmp(v, "none");
   }
   fclose(fp);
 }
@@ -278,7 +313,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show) {
     if (ran) render(); else Sleep(1);
   }
 done:
-  pi_stop(); mp3_stop(); esp_stop();
+  pish_stop(); pi_stop(); mp3_stop(); esp_stop();
   timeEndPeriod(1);
   if (wo) { waveOutReset(wo); waveOutClose(wo); }
   return 0;

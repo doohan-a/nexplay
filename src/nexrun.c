@@ -8,6 +8,7 @@
 // taps a key (held 6 frames, then 6 more), "K:key" holds it, "U:key" lets it go.
 #include "nextcore.h"
 #include "nextpi.h"
+#include "pishell.h"
 #include "esp.h"
 #include "vfat.h"
 #include <stdio.h>
@@ -44,7 +45,7 @@ static int pi;                             // (the Pi's program is running: a fr
 static double now(void);
 static void piLog(const char *l) { fprintf(stderr, "[frame %d] %s\n", frameNo, l); }
 static void oneFrame(void) {
-  if (pi || esp_online()) { static double due; double n = now(); if (due < n - 0.1) due = n; while (now() < due) { struct timespec ts = { 0, 500000 }; nanosleep(&ts, NULL); } due += 0.02; }
+  if (pi == 1 || (pi == 2 && pi_alive()) || esp_online()) { static double due; double n = now(); if (due < n - 0.1) due = n; while (now() < due) { struct timespec ts = { 0, 500000 }; nanosleep(&ts, NULL); } due += 0.02; }
   nx_frame(); frameNo++;
   static float snd[882];
   if (wav) {
@@ -85,6 +86,7 @@ static void steps(const char *s) {
       int bit = !strcmp(k, "fire") ? NX_JOY_FIRE : !strcmp(k, "up") ? NX_JOY_UP : !strcmp(k, "down") ? NX_JOY_DOWN : !strcmp(k, "left") ? NX_JOY_LEFT : NX_JOY_RIGHT;
       nx_joy(bit, op == 'J'); continue;
     }
+    if (op == 'A') { nx_tape_sound(atoi(k)); continue; }   // "A:1": the Pi's tape heard (as nexplay's F9)
     if (op == 'p') { nx_dump_sprites(stderr); continue; }
     if (op == 'g') { nx_dump_mem(stderr); continue; }   // "g:": the paging now
     if (op == 'v') { nx_dump_divmmc(k); continue; }   // "v:file.bin": DivMMC's 128K
@@ -154,11 +156,13 @@ int main(int argc, char **argv) {
   // (NEXRUN_FILE=1: trace from the file too, for a game that needs its files or NextZXOS)
   // boot: NextZXOS from its ROMs (NEXRUN_ROM=enNextZX.rom), "nexrun boot enNxtmmc.rom card.img out_dir steps";
   // NEXRUN_SDWRITE=1 writes to the image (else NextZXOS's writes are dropped); NEXRUN_SD2=folder: the second card (NEXRUN_SD2WRITE=1: written back to)
+  char piRam[600]; { const char *tmp = getenv("TEMP"); snprintf(piRam, sizeof piRam, "%s/nexplay-pi/ram", tmp ? tmp : "/tmp"); }   // (NEXRUN_PISHELL=1: the Pi's shell, pishell.c)
   if (!strcmp(argv[1], "boot")) {
     if (argc < 6) return 1;
     int r = nx_boot_os(argv[2], argv[3], getenv("NEXRUN_SDWRITE") != NULL, getenv("NEXRUN_SD2"));
     if (getenv("NEXRUN_SD2WRITE")) vfat_set_writeback(1);
     if (r) { fprintf(stderr, "nexrun: NextZXOS didn't start (%d: %s)\n", r, r == -1 ? "NEXRUN_ROM=enNextZX.rom first" : r == -2 ? "the DivMMC ROM" : "the card's image"); return 1; }
+    if (getenv("NEXRUN_PISHELL")) { pish_start(piRam, NULL, piLog); atexit(pish_stop); pi = 2; }
     snprintf(outDir, sizeof outDir, "%s", argv[4]); steps(argv[5]); return 0;
   }
   int bad = strcmp(argv[1], "trace") || getenv("NEXRUN_FILE") ? nx_load_file(argv[2], NULL) : nx_load(nex, len, NULL);
@@ -166,6 +170,7 @@ int main(int argc, char **argv) {
   if (!getenv("NEXRUN_NOWIFI")) { esp_start(piLog); atexit(esp_stop); }   // (the ESP-01, on this machine's network; NEXRUN_NOWIFI=1: none)
   // (NEXRUN_PI=program: the Raspberry Pi's, run with "spiserve", on Linux)
   if (getenv("NEXRUN_PI")) { pi = !pi_start(getenv("NEXRUN_PI"), "spiserve", piLog); atexit(pi_stop); }
+  if (getenv("NEXRUN_PISHELL")) { pish_start(piRam, NULL, piLog); atexit(pish_stop); pi = 2; }
   if (!strcmp(argv[1], "trace")) { tracing = 1; steps(argv[3]); return 0; }
   if (!strcmp(argv[1], "shot")) { if (argc < 5) return 1; snprintf(outDir, sizeof outDir, "%s", argv[3]); steps(argv[4]); return 0; }
   if (!strcmp(argv[1], "bench")) {

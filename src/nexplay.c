@@ -1,12 +1,12 @@
 // nexplay: plays a .nex full screen with SDL2 (nextcore underneath), for THESpectrum and other small Linux
-// boxes. SDL2 is opened at run time (dlopen) from the system's own libSDL2-2.0.so.0, so the program needs nothing of
+// boxes, and Windows. SDL2 is opened at run time (dlopen) from the system's own libSDL2-2.0.so.0, so the program needs nothing of
 // its own beyond libc, and only SDL 2.0.0's calls are used.
 //   nexplay [options] game.nex      play it; Esc, Home or F5 quits
 //   nexplay [options] folder        a menu of the .nex files in the folder and its folders; Esc, Home or F5 in a game goes back to it
 // Options:
 //   --log file      what it found (video, sound, joysticks), unknown keys and buttons, and the speed every 5 seconds
 //   --saves dir     where the games' files (their saves) go (default: a "saves" folder beside each game)
-//   --window        a window instead of the full screen
+//   --window, --full   a window, or the full screen (Windows: a window unless it was left full; else full). F11 changes it
 //   --scale fit|integer|smooth   fit the screen with sharp pixels (default), whole steps only, or smoothed
 //   --video auto|sdl|mali|fb     how to reach the screen: SDL's window, and without OpenGL there (THESpectrum's later
 //                   firmware) the Mali library directly, then the framebuffer (fbout.c); or only the one named. Also
@@ -19,12 +19,18 @@
 // A mouse is the Kempston mouse (SDL's relative mode: its movement, in the Next's pixels as the picture is scaled).
 #include "nextcore.h"
 #include "nextpi.h"
+#include "pishell.h"
 #include "nextmp3.h"
 #include "esp.h"
 #include "crt.h"
 #include "fbout.h"
 #include "stick.h"
+#ifdef _WIN32
+#include "winport.h"
+#else
 #include <dlfcn.h>
+#include <sys/reboot.h>
+#endif
 #include <dirent.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -34,7 +40,6 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#include <sys/reboot.h>
 #include <ctype.h>
 #include <math.h>
 #if defined(__arm__)
@@ -78,10 +83,13 @@ static int16_t EV_I16(const SDL_Event *ev, int off) { int16_t v; memcpy(&v, ev->
 #define AUDIO_S16SYS 0x8010
 #define SDL_QUIT_EV 0x100
 #define SDL_KEYDOWN 0x300
+#define SDL_TEXTINPUT 0x303
 #define SDL_KEYUP 0x301
 #define SDL_MOUSEMOTION 0x400
 #define SDL_MOUSEBUTTONDOWN 0x401
 #define SDL_MOUSEBUTTONUP 0x402
+#define SDL_WINDOWEVENT 0x200
+#define SDL_WINDOW_RESIZABLE 0x20u
 #define SDL_TOUCH_MOUSEID 0xFFFFFFFFu
 #define SDL_JOYAXISMOTION 0x600
 #define SDL_JOYHATMOTION 0x602
@@ -109,6 +117,9 @@ static int16_t EV_I16(const SDL_Event *ev, int off) { int16_t v; memcpy(&v, ev->
   X(void, SDL_GL_DeleteContext, (void *)) \
   X(int, SDL_GL_MakeCurrent, (SDL_Window *, void *)) \
   X(int, SDL_GL_SetSwapInterval, (int)) \
+  X(void *, SDL_GL_GetProcAddress, (const char *)) \
+  X(int, SDL_SetWindowFullscreen, (SDL_Window *, uint32_t)) \
+  X(void, SDL_SetWindowTitle, (SDL_Window *, const char *)) \
   X(void, SDL_GL_SwapWindow, (SDL_Window *)) \
   X(void, SDL_GL_GetDrawableSize, (SDL_Window *, int *, int *)) \
   X(int, SDL_SetRenderDrawColor, (SDL_Renderer *, uint8_t, uint8_t, uint8_t, uint8_t)) \
@@ -147,6 +158,7 @@ static void logm(const char *fmt, ...) {
   pthread_mutex_unlock(&logMu);
 }
 static const char *logPath_;
+#ifndef _WIN32
 static void logAgain(void) {               // the stick is mounted again: the log goes on, from what was said last
   if (!logPath_) return;
   FILE *f = fopen(logPath_, "a"); if (!f) return;
@@ -156,10 +168,22 @@ static void logAgain(void) {               // the stick is mounted again: the lo
   fflush(f); fsync(fileno(f)); logf_ = f;  // (the old one is left as it is: its file has gone)
   pthread_mutex_unlock(&logMu);
 }
+#endif
 // nexplay's own path, as it was when it started (asked again after the stick has dropped out, the system says another)
 static char self_[900];
+static void slashes(char *p) {             // (Windows takes / too: the rest of this file knows no other)
+#ifdef _WIN32
+  for (; *p; p++) if (*p == '\\') *p = '/';
+#else
+  (void)p;
+#endif
+}
 static ssize_t selfPath(char *out, size_t n) {
+#ifdef _WIN32
+  if (!self_[0]) { DWORD k = GetModuleFileNameA(NULL, self_, sizeof self_); if (!k || k >= sizeof self_) { self_[0] = 0; return -1; } slashes(self_); }
+#else
   if (!self_[0]) { ssize_t k = readlink("/proc/self/exe", self_, sizeof self_ - 1); if (k <= 0) return -1; self_[k] = 0; }
+#endif
   size_t k = strlen(self_); if (k > n) return -1;
   memcpy(out, self_, k); return (ssize_t)k;
 }
@@ -167,15 +191,39 @@ static ssize_t selfPath(char *out, size_t n) {
 // the log onto the stick now: it's switched off without warning, and what was said last is what's wanted
 static void logKeep(void) { if (logf_) { fflush(logf_); fsync(fileno(logf_)); } }
 
+// a file that comes and goes ("nexplay-cmd"): in /tmp, or Windows' folder for them
+static const char *tempFile(const char *name) {
+  static char p[4][1100]; static int i; char *o = p[i++ & 3];
+#ifdef _WIN32
+  char t[900]; DWORD k = GetTempPathA(sizeof t, t); if (!k || k >= sizeof t) strcpy(t, "./");
+  slashes(t); snprintf(o, 1100, "%s%s", t, name);
+#else
+  snprintf(o, 1100, "/tmp/%s", name);
+#endif
+  return o;
+}
+// what can't be said on a screen of our own, there being none yet
+static void sayWhy(const char *what) {
+#ifdef _WIN32
+  MessageBoxA(NULL, what, "nexplay", MB_ICONERROR);
+#else
+  fprintf(stderr, "nexplay: %s\n", what);
+#endif
+}
+
 static int loadSDL(void) {
+#ifdef _WIN32
+  const char *names[] = { "SDL2.dll", NULL };      // (the one beside nexplay.exe is looked for first)
+#else
   const char *names[] = { "libSDL2-2.0.so.0", "libSDL2-2.0.so", "libSDL2.so", NULL };
+#endif
   void *lib = NULL;
   for (int i = 0; names[i] && !lib; i++) lib = dlopen(names[i], RTLD_NOW);
   if (!lib) {                                      // (none in the system: the one beside nexplay, from its Linux zip)
     char p[1100]; ssize_t k = selfPath(p, sizeof p - 40);
     if (k > 0) { p[k] = 0; char *sl = strrchr(p, '/'); if (sl) { strcpy(sl + 1, "libSDL2-2.0.so.0"); lib = dlopen(p, RTLD_NOW); } }
   }
-  if (!lib) { const char *e = dlerror(); fprintf(stderr, "nexplay: no SDL2 here (%s)\n", e); logm("no SDL2: %s", e); return -1; }
+  if (!lib) { const char *e = dlerror(); char m[400]; snprintf(m, sizeof m, "no SDL2 here (%.300s)", e); sayWhy(m); logm("%s", m); return -1; }
 #define X(ret, name, args) \
   name = (ret (*) args)dlsym(lib, #name); \
   if (!name) { fprintf(stderr, "nexplay: SDL2 has no %s\n", #name); logm("SDL2 has no %s", #name); return -1; }
@@ -241,6 +289,8 @@ static void defaultBindings(void) {
   bindKey("space", "space"); bindKey("enter", "enter");
   bindKey("lshift", "caps"); bindKey("rshift", "caps"); bindKey("lctrl", "symbol"); bindKey("rctrl", "symbol");
   bindKey("backspace", "caps+0");
+  for (int i = 0; i < 10; i++) { char n[2] = { (char)('0' + i), 0 }; parseBinding(n, &keyBind[i ? 88 + i : 98]); }   // (the number pad)
+  parseBinding("enter", &keyBind[88]);
   bindKey("left", "caps+5"); bindKey("down", "caps+6"); bindKey("up", "caps+7"); bindKey("right", "caps+8");
   quitKey[41] = quitKey[74] = quitKey[62] = 1;     // Esc, Home (THESpectrum's key on the back), F5
   // a joystick: the Kempston, as most Spectrum games take it (a game.keys can make it keys: Q A O P and SPACE for
@@ -258,7 +308,8 @@ static int speedByName(const char *v) {      // "3.5", "7", "14", "28" (MHz): 0-
   if (!strcmp(v, "28")) return 3;
   return -1;
 }
-static char piOpt[256];                      // "pi = program arguments", or "pi = none"
+static char piOpt[256];                      // "pi = program arguments", "pi = shell", or "pi = none"
+static int piShell;                        // (--pi-shell: the Pi's shell, for every game that has no other "pi =")
 static int espOff;                         // ("wifi = off" in the .keys file)
 static void loadConfig(const char *nexPath) {
   piOpt[0] = 0; espOff = 0;
@@ -286,7 +337,7 @@ static void loadConfig(const char *nexPath) {
       if (idx >= 0 && (!strcasecmp(v, "none") ? (memset(&joyBind[idx], 0, sizeof joyBind[idx]), 1) : !parseBinding(v, &b) && (joyBind[idx] = b, 1))) ok = 1;
     } else {
       int sc = scByName(k);
-      if (sc >= 0 && (!strcasecmp(v, "none") ? (memset(&keyBind[sc], 0, sizeof keyBind[sc]), 1) : !parseBinding(v, &b) && (keyBind[sc] = b, 1))) ok = 1;
+      if (sc >= 0 && (!strcasecmp(v, "none") ? (parseBinding("", &keyBind[sc]), 1) : !parseBinding(v, &b) && (keyBind[sc] = b, 1))) ok = 1;
     }
     if (!ok) logm("config: didn't understand \"%s = %s\"", k, v);
   }
@@ -305,7 +356,43 @@ static void press(const binding_t *b, int down) {
   }
 }
 static int keyDown[NSC];
+// The PC's punctuation keys with nothing bound to them (and the number pad's): the character the key types, as SYMBOL
+// SHIFT and the Spectrum's key for it. SDL says which character in a text event just after the key's (the keyboard's
+// layout, Shift and all); with none, it's the key's own character, and with Shift the US layout's. While Shift is held
+// (? is Shift and /), CAPS SHIFT is let go: both shifts together are EXTEND MODE. One at a time: the next key down lets
+// it go first, so quick typing isn't taken as SYMBOL SHIFT and that key.
+static int symSc = -1, symMod, symKey;     // the one down, and its Spectrum keys
+static int symWait = -1, symCh;            // one down whose text hasn't come yet, and the key's own character
+static int isPunct(int sc) { return (sc >= 45 && sc <= 56) || (sc >= 84 && sc <= 87) || sc == 99 || sc == 100; }
+static void symUp(void) {
+  if (symSc < 0) return;
+  symSc = -1;
+  if (!specHeld[symKey]) nx_key(symKey, 0);
+  if (!specHeld[symMod]) nx_key(symMod, 0);
+  int caps = nx_key_index("caps"); if (specHeld[caps]) nx_key(caps, 1);
+}
+static void symType(int ch) {              // the waiting key's character is known
+  int sc = symWait, mod, key; symWait = -1;
+  if (sc < 0 || ch <= ' ' || ch > 126 || nx_char_keys(ch, &mod, &key) || mod != nx_key_index("symbol")) return;
+  symSc = sc; symMod = mod; symKey = key;
+  nx_key(nx_key_index("caps"), 0); nx_key(mod, 1); nx_key(key, 1);
+}
+static void symNoText(void) {              // no text came for it
+  if (symWait < 0) return;
+  static const char PAD[] = "/*-+", US[] = "-_=+[{]}\\|;:'\",<.>/?`~";
+  int ch = symWait >= 84 && symWait <= 87 ? PAD[symWait - 84] : symWait == 99 ? '.' : symCh;
+  if (symWait < 84 && (keyDown[225] || keyDown[229])) for (const char *u = US; *u; u += 2) if (*u == ch) { ch = u[1]; break; }
+  symType(ch);
+}
+static void symPress(int sc, int ch, int down) {   // every key, before its binding
+  if (down) symNoText();                   // (one still waiting: before this key)
+  if (down || sc == symSc) symUp();
+  if (!isPunct(sc) || keyBind[sc].set) return;
+  if (down) { if (!keyDown[224] && !keyDown[228]) { symWait = sc; symCh = ch; } }
+  else if (sc == symWait) symWait = -1;
+}
 static void releaseAll(void) {
+  symWait = -1; symUp();
   for (int k = 0; k < 64; k++) if (specHeld[k]) { specHeld[k] = 0; nx_key(k, 0); }
   for (int i = 0; i < 5; i++) if (joyBitHeld[i]) { joyBitHeld[i] = 0; nx_joy(1 << i, 0); }
   memset(keyDown, 0, sizeof keyDown); memset(joyHeld, 0, sizeof joyHeld);
@@ -424,6 +511,30 @@ static void showTexture(void) {
   if (scanlines) { scanlineTexture(dst.h); if (slTex) SDL_RenderCopy(ren, slTex, NULL, &dst); }
   SDL_RenderPresent(ren);
 }
+// ---------- the window: full screen or not (F11), and whose the mouse is ----------
+// In a window the mouse is taken with a click on the picture, and let go with F1, in the pause menu, and when another
+// window is chosen; full screen it's always the game's.
+static int full, mouseOurs;
+static void mouseTake(int on) {
+  if (outBy != OUT_SDL || on == mouseOurs) return;
+  mouseOurs = on; SDL_SetRelativeMouseMode(on); SDL_ShowCursor(!on && !full);
+  if (!on) nx_mouse_press(7, 0);
+}
+static void saveSettings(void);
+static void fullScreen(int on) {
+  if (outBy != OUT_SDL || on == full) return;
+  if (SDL_SetWindowFullscreen(win, on ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0) < 0) { logm("full screen: %s", SDL_GetError()); return; }
+  full = on; mouseTake(on); if (!on) SDL_ShowCursor(1);
+  saveSettings();
+}
+static int tapeHeard;                       // (F9: the Pi's tape is heard as it loads)
+static void title(const char *nexPath) {   // the window's: the game, and its CPU's speed
+  if (outBy != OUT_SDL || !win) return;
+  static const char *N[] = { "3.5 MHz", "7 MHz", "14 MHz", "28 MHz" };
+  char t[400] = "nexplay"; const char *b = nexPath ? strrchr(nexPath, '/') : NULL;
+  if (nexPath) snprintf(t, sizeof t, "nexplay - %.300s - %s%s", b ? b + 1 : nexPath, N[nx_speed() & 3], tapeHeard ? " - tape sound on" : "");
+  SDL_SetWindowTitle(win, t);
+}
 // the display settings, kept beside nexplay (nexplay-settings.txt: "scanlines = medium", "scale = fit")
 static int scaleFromArgs;
 static void settingsPath(char *out, size_t n) {
@@ -436,6 +547,7 @@ static int nameIndex(const char *v, const char **names, int count) {
   if (count == 3 && (!strcasecmp(v, "integer") || !strcasecmp(v, "whole"))) return 1;     // (scale's other names)
   return -1;
 }
+static int wantFull, fullFromArgs;          // (how to open: --window, --full, or as it was left)
 static void loadSettings(void) {
   char path[1000]; settingsPath(path, sizeof path);
   FILE *fp = fopen(path, "r"); if (!fp) return;
@@ -450,6 +562,7 @@ static void loadSettings(void) {
     if (!strcasecmp(k, "curve") && (i = nameIndex(v, CURVE_NAME, 3)) >= 0) crtCurve = i;
     if (!strcasecmp(k, "noise") && (i = nameIndex(v, NOISE_NAME, 3)) >= 0) rfNoise = i;
     if (!strcasecmp(k, "scale") && !scaleFromArgs && (i = nameIndex(v, SCALE_NAME, 3)) >= 0) scaleMode = i;
+    if (!strcasecmp(k, "window") && !fullFromArgs) wantFull = !strcasecmp(v, "full");
   }
   fclose(fp);
 }
@@ -459,6 +572,9 @@ static void saveSettings(void) {
   static const char *SC[] = { "fit", "whole steps", "smooth" }, *SL[] = { "off", "light", "medium", "strong" };
   static const char *CV[] = { "flat", "light", "strong" }, *NZ[] = { "off", "light", "heavy" };
   fprintf(fp, "scanlines = %s\nscale = %s\ncurve = %s\nnoise = %s\n", SL[scanlines], SC[scaleMode], CV[crtCurve], NZ[rfNoise]);
+#if !defined(__arm__)                      // (THESpectrum is always full)
+  fprintf(fp, "window = %s\n", full ? "full" : "window");
+#endif
   fclose(fp); sync();
   logm("display: scanlines %s, scale %s, curve %s, noise %s", SL[scanlines], SC[scaleMode], CV[crtCurve], NZ[rfNoise]);
 }
@@ -672,7 +788,6 @@ static void renderIdle(void) {            // wait for the drawing thread, and fo
   screenToMain();
 }
 
-// returns 1 to go back to the menu, 0 to quit altogether
 // ---------------------------------------------------------------------------------------------------------------------
 // Remote control: lines written to /tmp/nexplay-cmd (by the USB serial link's shell, tools/specdeploy.ps1), read
 // twice a second and the file removed: "play /path/game.nex", "menu", "restart" (exit 42: nexplay-start.sh starts
@@ -680,7 +795,7 @@ static void renderIdle(void) {            // wait for the drawing thread, and fo
 // (typed on the keys: \n is ENTER), "home" (as the Home key: the pause menu, or out of it), "nav up" (down, left,
 // right, enter: the pause menu's keys)
 // ---------------------------------------------------------------------------------------------------------------------
-#define CMD_FILE "/tmp/nexplay-cmd"
+#define CMD_FILE tempFile("nexplay-cmd")
 static char pendingPlay[1100], pendingShot[1100];
 static int wantRestart, tapKey = -1, tapFrames;
 static int remoteHome, remoteNav;          // "home": as the Home key; "nav up|down|left|right|enter": the menus' keys
@@ -726,7 +841,7 @@ static int remoteCheck(void) {              // 1: leave the game (for the menu, 
     if (!strcmp(ln, "play") && *arg) { snprintf(pendingPlay, sizeof pendingPlay, "%s", arg); leave = 1; }
     else if (!strcmp(ln, "menu")) leave = 1;
     else if (!strcmp(ln, "restart")) { wantRestart = 1; leave = 1; }
-    else if (!strcmp(ln, "shot")) snprintf(pendingShot, sizeof pendingShot, "%s", *arg ? arg : "/tmp/nexplay-shot.ppm");
+    else if (!strcmp(ln, "shot")) snprintf(pendingShot, sizeof pendingShot, "%s", *arg ? arg : tempFile("nexplay-shot.ppm"));
     else if (!strcmp(ln, "key")) { int k = nx_key_index(arg); if (k >= 0) { tapKey = k; tapFrames = 6; nx_key(k, 1); } else logm("remote: no key %s", arg); }
     else if (!strcmp(ln, "type")) typeStart(arg);
     else if (!strcmp(ln, "home")) remoteHome = 1;
@@ -796,6 +911,11 @@ static void cycleDisplay(int which, int d) {   // a display setting round its va
   else return;
   saveSettings();
 }
+#ifdef _WIN32
+#define BACK_KEY "ESC"
+#else
+#define BACK_KEY "HOME"
+#endif
 static uint32_t pauseBg[NX_W * NX_H];
 static int pauseMenu(const char *nexPath) {
   const uint32_t *px = nx_render();                          // (the game's picture as it stopped, dimmed)
@@ -827,13 +947,14 @@ static int pauseMenu(const char *nexPath) {
                     : (i == P_CURVE || i == P_NOISE) && !useGL ? "NO OPENGL" : i == P_CURVE ? CURVE_NAME[crtCurve] : i == P_NOISE ? NOISE_NAME[rfNoise] : NULL;
       if (v) text(bx + bw - 10 - 6 * (int)strlen(v), y, v, i == P_SPEED && speed < 0 ? 0xFF808080 : 0xFF3FD9FF, 1);
     }
-    text(bx + 10, by + bh - 14, "HOME: BACK TO THE GAME", 0xFF909090, 1);
+    text(bx + 10, by + bh - 14, BACK_KEY ": BACK TO THE GAME", 0xFF909090, 1);
     present(menuPx);
     int go = 0, mv = 0, sp = 0;
     while (SDL_PollEvent(&ev)) {
       if (ev.type == SDL_QUIT_EV) result = 2;
       if (ev.type == SDL_KEYDOWN && !EV_U8(&ev, 13)) {
         int sc = EV_I32(&ev, 16);
+        if (sc == 68) fullScreen(!full);
         if (sc >= 0 && sc < NSC && quitKey[sc]) result = 0;      // (Home again: back to the game)
         if (sc == 82 || sc == 20 || sc == 36) mv = -1;            // up, Q, 7
         if (sc == 81 || sc == 4 || sc == 35) mv = 1;              // down, A, 6
@@ -868,9 +989,15 @@ static int pauseMenu(const char *nexPath) {
 // the Raspberry Pi's program, for a game that has one: "pi = program arguments" in its .keys (beside the game), or a
 // program of the game's own name (RainSPI.nex: rainspi), run with "spiserve". Its cores: the ones the player leaves.
 static void piLog(const char *l) { logm("%s", l); }
+static const char *piGame;
+static int piLine(const char *l) { return mp3_shell(l, piGame, piLog); }   // (what the shell doesn't know: an MP3?)
 static void piStart(const char *nexPath) {
   char prog[1300], args[256] = "spiserve";
   if (!strcasecmp(piOpt, "none")) return;
+  if (!strcasecmp(piOpt, "shell") || (piShell && !piOpt[0] && !pi_find(nexPath, prog, sizeof prog))) {   // (what a game sends it is run: only if it was asked for)
+    piGame = nexPath; pish_start(tempFile("nexplay-pi/ram"), piLine, piLog); if (!piOpt[0] && isImg(nexPath)) return;
+    if (!strcasecmp(piOpt, "shell")) return;
+  }
   if (piOpt[0]) {
     char o[256]; snprintf(o, sizeof o, "%s", piOpt);
     char *sp = strchr(o, ' '); if (sp) { *sp++ = 0; snprintf(args, sizeof args, "%s", sp); }
@@ -896,6 +1023,25 @@ static void cantPlay(void) {               // the game wouldn't load: said on th
   } else text(16, 84, "NEXPLAY-LOG.TXT SAYS WHY.", 0xFFFFFFFF, 1);
   present(menuPx); logKeep(); SDL_Delay(gone ? 5000 : 2500);
 }
+// F2, and nexplay started with nothing to play: Windows asks for a game (it's then played as one asked for from the PC)
+#ifdef _WIN32
+#define HAVE_PICKER 1
+static int pickGame(void) {
+  static char path[1000]; OPENFILENAMEA of; memset(&of, 0, sizeof of); path[0] = 0;
+  int was = full; if (was) fullScreen(0);
+  mouseTake(0);
+  of.lStructSize = sizeof of; of.hwndOwner = GetActiveWindow(); of.lpstrTitle = "A Spectrum Next game"; of.lpstrFile = path; of.nMaxFile = sizeof path;
+  of.lpstrFilter = "Spectrum Next games (*.nex), NextZXOS card images (*.img)\0*.nex;*.img\0All files\0*.*\0";
+  of.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+  int ok = GetOpenFileNameA(&of); if (was) fullScreen(1);
+  if (ok) { snprintf(pendingPlay, sizeof pendingPlay, "%s", path); slashes(pendingPlay); }
+  return ok;
+}
+#else
+#define HAVE_PICKER 0
+static int pickGame(void) { return 0; }
+#endif
+// returns 1 to go back to the menu, 0 to quit altogether
 static int play(const char *nexPath) {
   char saves[1100];
   if (savesOpt[0]) snprintf(saves, sizeof saves, "%s", savesOpt);
@@ -924,7 +1070,8 @@ static int play(const char *nexPath) {
   nx_set_speed(-1); defaultBindings(); loadConfig(nexPath); releaseAll();
   logm("playing %s (saves in %s)", nexPath, saves);
   if (audioDev) { SDL_LockAudioDevice(audioDev); rIn = rOut = 0; SDL_UnlockAudioDevice(audioDev); owedSamples = 0; }
-  if (!isImg(nexPath)) piStart(nexPath);
+  if (!isImg(nexPath) || piShell || !strcasecmp(piOpt, "shell")) piStart(nexPath);
+  title(nexPath);
   if (espOff) logm("WiFi: off (its .keys file)"); else esp_start(piLog);
   if (threaded) screenToThread();
   logKeep();
@@ -942,14 +1089,25 @@ static int play(const char *nexPath) {
           if (sc < 0 || sc >= NSC) break;
           if (down && quitKey[sc] && !EV_U8(&ev, 13)) { wantPause = 1; break; }   // (Home: the pause menu, below)
           if (EV_U8(&ev, 13)) break;                      // (a key's own repeats)
-          if (down && !seenKey[sc] && !keyBind[sc].set) { seenKey[sc] = 1; logm("key with nothing on it: scancode %d", sc); }
+          if (outBy == OUT_SDL && !keyBind[sc].set) {     // (a player with a keyboard: F1 the mouse let go, F2 another game, F3 the CPU's speed, F9 a tape's sound, F11 full screen)
+            if (down && sc == 66) { tapeHeard = !tapeHeard; nx_tape_sound(tapeHeard); logm("a tape's sound: %s", tapeHeard ? "on" : "off"); title(nexPath); }
+            if (down && sc == 58) mouseTake(0);
+            if (down && sc == 59 && pickGame()) { result = 1; goto done; }
+            if (down && sc == 60) { int sp = keysSpeed(nexPath) + 1; if (sp > 3) sp = -1; setKeysSpeed(nexPath, sp); nx_set_speed(sp); title(nexPath); }
+            if (down && sc == 68) fullScreen(!full);
+            if (sc == 58 || sc == 60 || sc == 66 || sc == 68 || (sc == 59 && HAVE_PICKER)) break;
+          }
+          if (down && !seenKey[sc] && !keyBind[sc].set && !isPunct(sc)) { seenKey[sc] = 1; logm("key with nothing on it: scancode %d", sc); }
           if (keyDown[sc] == down) break;
-          keyDown[sc] = down;
+          keyDown[sc] = down; symPress(sc, EV_I32(&ev, 20), down);
           if (keyBind[sc].set) press(&keyBind[sc], down);
           break;
         }
+        case SDL_TEXTINPUT: symType(ev.raw[12]); break;
+        case SDL_WINDOWEVENT: if (EV_U8(&ev, 12) == 13) { releaseAll(); if (!full) mouseTake(0); } break;   // (another window's chosen: nothing stays held)
         case SDL_MOUSEMOTION: {              // (the Kempston mouse: SDL's movement, in the Next's pixels)
           if ((uint32_t)EV_I32(&ev, 12) == SDL_TOUCH_MOUSEID) break;
+          if (outBy == OUT_SDL && !mouseOurs) break;
           int ow = 0, oh = 0; outputSize(&ow, &oh);
           double sc = (double)ow / NX_W < (double)oh / NX_H ? (double)ow / NX_W : (double)oh / NX_H;
           if (sc <= 0) sc = 1;
@@ -958,6 +1116,7 @@ static int play(const char *nexPath) {
         }
         case SDL_MOUSEBUTTONDOWN: case SDL_MOUSEBUTTONUP: {
           if ((uint32_t)EV_I32(&ev, 12) == SDL_TOUCH_MOUSEID) break;
+          if (outBy == OUT_SDL && !mouseOurs) { if (ev.type == SDL_MOUSEBUTTONDOWN) mouseTake(1); break; }   // (that click only takes it)
           int b = EV_U8(&ev, 16), bit = b == 1 ? 2 : b == 3 ? 1 : b == 2 ? 4 : 0;   // (SDL: 1 left 2 middle 3 right)
           if (bit) nx_mouse_press(bit, ev.type == SDL_MOUSEBUTTONDOWN);
           break;
@@ -981,12 +1140,14 @@ static int play(const char *nexPath) {
         }
       }
     }
+    symNoText();
+    { static int was = -1; if (nx_speed() != was) { was = nx_speed(); title(nexPath); } }
     if (remoteCheck()) { result = 1; goto done; }
     if (wantPause || remoteHome) {               // the pause menu: the game stops where it is
       wantPause = remoteHome = 0;
-      releaseAll();
+      releaseAll(); if (!full) mouseTake(0);
       if (threaded) renderIdle();
-      int r = pauseMenu(nexPath);
+      int r = pauseMenu(nexPath); title(nexPath);
       if (r == 1) { result = 1; goto done; }
       if (r == 2) { result = 0; goto done; }
       if (threaded) screenToThread();
@@ -1000,6 +1161,10 @@ static int play(const char *nexPath) {
       double t0 = nowS(); nx_frame(); double t1 = nowS(); frameSound(); tEmu += nowS() - t0; tSnd += nowS() - t1;
       { char ln[256]; if (nx_pi_line(ln, sizeof ln) && !mp3_shell(ln, nexPath, piLog)) logm("to the Pi's shell (nothing runs it): %s", ln); }
       owed -= 20; ran++; frames++; tapTick();
+      if (ran == 1 && owed < 20 && nx_tape_on()) {   // (a tape loading: as many frames more as fit, unheard and undrawn; with F9, the one that's heard is at its own pitch)
+        static float quiet[882]; double till = nowS() + 0.012;
+        do { nx_frame(); nx_sound(quiet, 882, 44100); frames++; } while (nowS() < till && nx_tape_on());
+      }
       if (threaded) { t0 = nowS(); renderStart(); tRender += nowS() - t0; }   // (drawing: just the copy, here; each frame, so catching up doesn't hold the pictures back)
     }
     if (pendingShot[0] && ran) { int w; const uint32_t *px = nx_render_wide(&w); saveShot(px, w); }   // (a picture asked for: drawn here, once)
@@ -1031,10 +1196,10 @@ static int play(const char *nexPath) {
   }
 done:
   logm("leaving the game"); logKeep();       // (each step said, and kept: if one hangs, the log says which)
-  pi_stop(); mp3_stop(); esp_stop(); keepWatch(NULL);
+  pish_stop(); pi_stop(); mp3_stop(); esp_stop(); keepWatch(NULL);
   logm("left: the Pi's program and sound stopped"); logKeep();
   if (threaded) renderIdle();
-  releaseAll();
+  releaseAll(); title(NULL); if (!full) mouseTake(0);
   sync();                                    // (NextZXOS's card: what it wrote, on the stick)
   logm("left: back to the menu"); logKeep();
   return result;
@@ -1075,13 +1240,15 @@ static int keysSpeed(const char *nexPath) {
 static void setKeysSpeed(const char *nexPath, int sp) {   // the file as it was, but for its speed line (none for the game's own)
   static const char *N[] = { "3.5", "7", "14", "28" };
   char path[1300]; keysPath(nexPath, path, sizeof path);
-  char *out = NULL; size_t len = 0; FILE *mem = open_memstream(&out, &len);
+  char *out = NULL; size_t len = 0;
   FILE *fp = fopen(path, "r"); int had = fp != NULL;
-  if (fp) { char ln[512]; while (fgets(ln, sizeof ln, fp)) if (!keyIs(ln, "speed")) fputs(ln, mem); fclose(fp); }
-  fflush(mem);                                             // (out and len say what's there only after a flush)
-  if (sp >= 0) fprintf(mem, "%sspeed = %s\n", len && out[len - 1] != '\n' ? "\n" : "", N[sp]);
-  fclose(mem);
-  if (had || len) { fp = fopen(path, "w"); if (fp) { fwrite(out, 1, len, fp); fclose(fp); } else logm("can't write %s", path); }
+  if (fp) {
+    char ln[512];
+    while (fgets(ln, sizeof ln, fp)) if (!keyIs(ln, "speed")) { size_t k = strlen(ln); char *o = realloc(out, len + k + 32); if (!o) break; out = o; memcpy(out + len, ln, k); len += k; }
+    fclose(fp);
+  }
+  if (sp >= 0) { char *o = realloc(out, len + 32); if (o) { out = o; len += (size_t)sprintf(out + len, "%sspeed = %s\n", len && out[len - 1] != '\n' ? "\n" : "", N[sp]); } }
+  if (had || len) { fp = fopen(path, "w"); if (fp) { if (len) fwrite(out, 1, len, fp); fclose(fp); } else logm("can't write %s", path); }
   free(out); sync();
   logm("speed for %s: %s", nexPath, sp < 0 ? "the game's own" : N[sp]);
 }
@@ -1104,7 +1271,9 @@ static void scan(const char *dir, int depth) {
 }
 // the menu's last line: the console off (sync, then poweroff, or the kernel's power-off if that can't), for when
 // there's no other way out of a game folder short of the power switch
-static void shutDown(void) {
+#if defined(__arm__) || defined(__aarch64__)
+static const char *OFF_LABEL = "SHUT DOWN", *OFF_AGAIN = "SHUT DOWN? PRESS AGAIN";
+static int shutDown(void) {
   for (int i = 0; i < NX_W * NX_H; i++) menuPx[i] = 0xFF2A1A12;
   text(16, 110, "SHUTTING DOWN...", 0xFFFFFFFF, 2);
   present(menuPx);
@@ -1128,7 +1297,12 @@ static void shutDown(void) {
   for (int i = 0; i < NX_W * NX_H; i++) menuPx[i] = 0xFF2A1A12;
   text(16, 110, "COULDN'T SHUT DOWN", 0xFF6060FF, 2);
   present(menuPx); SDL_Delay(2500);
+  return 0;
 }
+#else                                      // (a PC isn't a console: only nexplay ends)
+static const char *OFF_LABEL = "QUIT", *OFF_AGAIN = "QUIT? PRESS AGAIN";
+static int shutDown(void) { return 1; }
+#endif
 static int menu(const char *dir) {
   nGames = 0; scan(dir, 0);
   int n = nGames;
@@ -1155,7 +1329,7 @@ static int menu(const char *dir) {
     if (sel < top) top = sel; if (sel >= top + ROWS) top = sel - ROWS + 1;
     for (int i = top; i < items && i < top + ROWS; i++) {
       char label[64];
-      if (i == OFF) snprintf(label, sizeof label, "%s", armed ? "SHUT DOWN? PRESS AGAIN" : "SHUT DOWN");
+      if (i == OFF) snprintf(label, sizeof label, "%s", armed ? OFF_AGAIN : OFF_LABEL);
       else if (i == SCAN) snprintf(label, sizeof label, "SCANLINES");
       else if (i == SCALE) snprintf(label, sizeof label, "SCALING");
       else if (i == CURVE) snprintf(label, sizeof label, "CRT CURVE");
@@ -1177,7 +1351,7 @@ static int menu(const char *dir) {
       }
     }
     text(16, 226, "UP/DOWN PICK  LEFT/RIGHT SPEED, CHANGE", 0xFF909090, 1);
-    text(16, 238, "ENTER/FIRE PLAY  HOME QUIT", 0xFF909090, 1);
+    text(16, 238, "ENTER/FIRE PLAY  " BACK_KEY " QUIT", 0xFF909090, 1);
     present(menuPx);
     saveShot(menuPx, NX_W);
     // input
@@ -1188,6 +1362,8 @@ static int menu(const char *dir) {
       if (ev.type == SDL_KEYDOWN) {
         int sc = EV_I32(&ev, 16);
         if (sc == 41 || sc == 74 || sc == 62) return 0;
+        if (sc == 68) fullScreen(!full);
+        if (sc == 59 && pickGame()) break;
         if (sc == 82 || sc == 20 || sc == 36) mv = -1;            // up, Q, 7
         if (sc == 81 || sc == 4 || sc == 35) mv = 1;              // down, A, 6
         if (sc == 40 || sc == 44 || sc == 39) go = 1;             // Enter, space, 0
@@ -1215,7 +1391,7 @@ static int menu(const char *dir) {
       go = 0;
     }
     if (go && sel == OFF) {                    // SHUT DOWN: once to ask, again to do it
-      if (!armed) armed = 1; else { shutDown(); armed = 0; }
+      if (!armed) armed = 1; else { if (shutDown()) return 0; armed = 0; }
       go = 0;
     }
     if (go && sel < n) {
@@ -1244,22 +1420,42 @@ static int videoFile(void) {                   // nexplay-video.txt, beside nexp
   logm("nexplay-video.txt: %s", w);
   return videoNamed(w);
 }
-static int openSDL(int windowed, int noGL) {   // SDL's window, with OpenGL ES in it or SDL's own renderer
-  win = SDL_CreateWindow("nexplay", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, NX_W * 2, NX_H * 2, SDL_WINDOW_OPENGL | (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
+static int openSDL(int windowed, int noGL) {   // SDL's window, with OpenGL in it (ES, or a desktop's) or SDL's own renderer
+#ifdef _WIN32
+  const int big = 3;
+#else
+  const int big = 2;
+#endif
+  full = !windowed;
+  for (int gl = !noGL; !win && gl >= 0; gl--) {     // (with no OpenGL at all, a window without it)
+    win = SDL_CreateWindow("nexplay", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, NX_W * big, NX_H * big, (gl ? SDL_WINDOW_OPENGL : 0) | SDL_WINDOW_RESIZABLE | (windowed ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP));
+    if (!win && gl) { logm("no window for OpenGL (%s)", SDL_GetError()); noGL = 1; }
+  }
   if (!win) { logm("SDL_CreateWindow: %s", SDL_GetError()); return -1; }
-  if (!noGL) {                                 // OpenGL ES 2 of our own: the CRT shader (crt.c)
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 0);
-    void *ctx = SDL_GL_CreateContext(win);
-    if (!ctx) logm("no OpenGL ES context (%s): SDL's renderer instead", SDL_GetError());
-    else if (crt_init()) { logm("the CRT shader didn't start (%s): SDL's renderer instead", crt_error()); SDL_GL_DeleteContext(ctx); }
+#if defined __arm__ || defined __aarch64__
+  const int esFirst = 1;
+#else
+  const int esFirst = 0;                                              // (a PC's OpenGL ES may treat the window as sRGB: a pale picture)
+#endif
+  for (int n = 0, es = esFirst; !noGL && n < 2; n++, es = !es) {   // OpenGL ES 2 of our own, or OpenGL 2: the CRT shader (crt.c)
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, es ? SDL_GL_CONTEXT_PROFILE_ES : 0);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2); SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, es ? 0 : 1);
+    const char *kind = es ? "OpenGL ES" : "OpenGL"; void *ctx = SDL_GL_CreateContext(win);
+#ifdef _WIN32
+    int bad = !ctx || crt_init(SDL_GL_GetProcAddress);
+#else
+    int bad = !ctx || crt_init(es ? NULL : SDL_GL_GetProcAddress);
+#endif
+    if (!ctx) logm("no %s context (%s)", kind, SDL_GetError());
+    else if (bad) { logm("the CRT shader didn't start in %s (%s)", kind, crt_error()); SDL_GL_DeleteContext(ctx); }
     else {
       useGL = 1; glCtx = ctx; if (SDL_GL_SetSwapInterval(1) < 0) logm("no vsync: %s", SDL_GetError());
       int ow, oh; SDL_GL_GetDrawableSize(win, &ow, &oh);
-      logm("renderer: OpenGL ES, the CRT shader (%s), screen %dx%d", crt_info(), ow, oh);
+      logm("renderer: %s, the CRT shader (%s), screen %dx%d", kind, crt_info(), ow, oh);
       return 0;
     }
   }
+  if (!noGL) logm("SDL's renderer instead");
   ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
   if (!ren) { logm("accelerated renderer failed (%s): trying any", SDL_GetError()); ren = SDL_CreateRenderer(win, -1, 0); }
   if (!ren) { logm("SDL_CreateRenderer: %s", SDL_GetError()); return -1; }
@@ -1269,7 +1465,7 @@ static int openSDL(int windowed, int noGL) {   // SDL's window, with OpenGL ES i
 }
 static int openMali(void) {                    // OpenGL ES without SDL: the same shader
   if (egl_open(logm)) return -1;
-  if (crt_init()) { logm("the CRT shader didn't start (%s)", crt_error()); egl_close(); return -1; }
+  if (crt_init(NULL)) { logm("the CRT shader didn't start (%s)", crt_error()); egl_close(); return -1; }
   int ow, oh; fbout_size(&ow, &oh);
   useGL = 1; outBy = OUT_EGL;
   logm("renderer: OpenGL ES without SDL, the CRT shader (%s), screen %dx%d", crt_info(), ow, oh);
@@ -1299,44 +1495,69 @@ static int openScreen(int video, int windowed, int noGL) {
 
 int main(int argc, char **argv) {
   pi_aplay_main(argc, argv);
-  const char *target = NULL, *logPath = NULL; int windowed = 0, oneThread = 0, noGL = 0, video = -1;
+#ifdef _WIN32
+  wantFull = 0;
+#else
+  wantFull = 1;
+#endif
+  const char *target = NULL, *logPath = NULL; int oneThread = 0, noGL = 0, video = -1;
   for (int i = 1; i < argc; i++) {
     if (!strcmp(argv[i], "--log") && i + 1 < argc) logPath = argv[++i];
     else if (!strcmp(argv[i], "--one-thread")) oneThread = 1;
     else if (!strcmp(argv[i], "--saves") && i + 1 < argc) snprintf(savesOpt, sizeof savesOpt, "%s", argv[++i]);
-    else if (!strcmp(argv[i], "--window")) windowed = 1;
+    else if (!strcmp(argv[i], "--window") || !strcmp(argv[i], "--full")) { wantFull = argv[i][2] == 'f'; fullFromArgs = 1; }
+    else if (!strcmp(argv[i], "--pi-shell")) piShell = 1;
     else if (!strcmp(argv[i], "--no-gl")) noGL = 1;
     else if (!strcmp(argv[i], "--video") && i + 1 < argc) video = videoNamed(argv[++i]);
     else if (!strcmp(argv[i], "--scale") && i + 1 < argc) { i++; scaleMode = !strcmp(argv[i], "integer") ? 1 : !strcmp(argv[i], "smooth") ? 2 : 0; scaleFromArgs = 1; }
     else target = argv[i];
   }
-  if (!target) { fprintf(stderr, "nexplay [--log file] [--saves dir] [--window] [--scale fit|integer|smooth] [--one-thread] [--no-gl] [--video auto|sdl|mali|fb] game.nex|folder\n"); return 1; }
+  static char where[1100], logTo[1100];
+  if (target) { snprintf(where, sizeof where, "%s", target); slashes(where); target = where; }
+#ifdef _WIN32
+  { char p[900]; ssize_t k = selfPath(p, sizeof p - 1); p[k > 0 ? k : 0] = 0; char *sl = strrchr(p, '/'); if (sl) *sl = 0;
+    struct stat gs;
+    if (!logPath) { snprintf(logTo, sizeof logTo, "%s/nexplay-log.txt", p); remove(logTo); logPath = logTo; }       // (always one: there's no console to say things on)
+    if (!target) { snprintf(where, sizeof where, "%s/games", p); if (!stat(where, &gs) && S_ISDIR(gs.st_mode)) target = where; } }   // (nothing to play: the games folder, or it's asked)
+#else
+  (void)logTo;
+#endif
+  if (!target && !HAVE_PICKER) { fprintf(stderr, "nexplay [--log file] [--saves dir] [--window|--full] [--pi-shell] [--scale fit|integer|smooth] [--one-thread] [--no-gl] [--video auto|sdl|mali|fb] game.nex|folder\n"); return 1; }
   { char p[900]; selfPath(p, sizeof p); }
   logPath_ = logPath;
   if (logPath) logf_ = fopen(logPath, "a");      // (added to: the launcher writes what it knows first)
-  logm("nexplay: %s", target);
+  logm("nexplay: %s", target ? target : "(nothing named)");
+  if (pi_apart()) { piShell = 1; logm("Pi: its programs run in a computer of their own (pi-qemu)"); }
   if (video < 0) video = videoFile();
   if (loadSDL()) return 1;
 
+#ifndef _WIN32                               // (a console's framebuffer window never has the focus)
   SDL_SetHint("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1");
+#else
+  SDL_SetHint("SDL_WINDOWS_DPI_AWARENESS", "permonitorv2");      // (the picture in the screen's own pixels)
+#endif
   SDL_SetHint("SDL_RENDER_SCALE_QUALITY", scaleMode == 2 ? "1" : "0");
   if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_JOYSTICK) < 0) {
     logm("SDL_Init with sound failed (%s): trying without", SDL_GetError());
-    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0) { logm("SDL_Init: %s", SDL_GetError()); fprintf(stderr, "nexplay: %s\n", SDL_GetError()); return 1; }
+    if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_JOYSTICK) < 0) { logm("SDL_Init: %s", SDL_GetError()); sayWhy(SDL_GetError()); return 1; }
   }
   logm("video driver: %s", SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?");
-  if (openScreen(video, windowed, noGL || getenv("NEXPLAY_NO_GL") != NULL)) return 1;
   loadSettings();
+  if (openScreen(video, !wantFull, noGL || getenv("NEXPLAY_NO_GL") != NULL)) { sayWhy("no picture: nexplay-log.txt says why"); return 1; }
   logm("display: scanlines %s, scale %s, curve %s, noise %s", SCAN_NAME[scanlines], SCALE_NAME[scaleMode], CURVE_NAME[crtCurve], NOISE_NAME[rfNoise]);
   if (makeTexture()) return 1;
-  SDL_ShowCursor(0);
-  if (SDL_SetRelativeMouseMode(1) < 0) logm("no relative mouse mode: %s", SDL_GetError());
+  if (outBy != OUT_SDL || full) { SDL_ShowCursor(0); if (SDL_SetRelativeMouseMode(1) < 0) logm("no relative mouse mode: %s", SDL_GetError()); mouseOurs = 1; }
   if (!oneThread) {
     pthread_t th;
     snap = nx_snap_new();
     if (snap && !pthread_create(&th, NULL, renderThread, NULL)) {
       threaded = 1; logm("drawing: on a second thread");
-      if (sysconf(_SC_NPROCESSORS_ONLN) > 2 && !getenv("NEXPLAY_NO_HELPER") && !pthread_create(&th, NULL, helperThread, NULL)) { helper = 1; logm("drawing: shared with another thread"); }
+#ifdef _WIN32
+      SYSTEM_INFO si; GetSystemInfo(&si); int cores = (int)si.dwNumberOfProcessors;
+#else
+      int cores = (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+      if (cores > 2 && !getenv("NEXPLAY_NO_HELPER") && !pthread_create(&th, NULL, helperThread, NULL)) { helper = 1; logm("drawing: shared with another thread"); }
       if (useGL && !getenv("NEXPLAY_NO_SHOW_THREAD") && !pthread_create(&th, NULL, showThread, NULL)) { showThr = 1; logm("showing: on a third thread"); }
     }
     else logm("drawing: on the main thread (no second thread)");
@@ -1359,10 +1580,26 @@ int main(int argc, char **argv) {
     logm("joystick %d: %s (%d axes, %d buttons, %d hats)", i, nm ? nm : "?", j ? SDL_JoystickNumAxes(j) : 0, j ? SDL_JoystickNumButtons(j) : 0, j ? SDL_JoystickNumHats(j) : 0);
   }
 
+#ifndef _WIN32
   if (!strncmp(target, "/tmp/pcu/", 9)) stick_start("/tmp/pcu", target, logm, logAgain);   // (THESpectrum's)
+#endif
 
   struct stat st;
-  if (!stat(target, &st) && S_ISDIR(st.st_mode)) { snprintf(gamesRoot, sizeof gamesRoot, "%s", target); menu(target); } else play(target);
+  if (!target) pickGame();
+  else if (!stat(target, &st) && S_ISDIR(st.st_mode)) { snprintf(gamesRoot, sizeof gamesRoot, "%s", target); menu(target); pendingPlay[0] = 0; }
+  else snprintf(pendingPlay, sizeof pendingPlay, "%s", target);
+  if (pendingPlay[0] && !wantRestart) {      // (a game by itself; after QUIT GAME, the games in its folder: a card image's is the one above its own, as its second card is)
+    char p[1100]; int on;
+    do { snprintf(p, sizeof p, "%s", pendingPlay); pendingPlay[0] = 0; on = play(p); } while (on && pendingPlay[0] && !wantRestart);   // (F2: another)
+    if (on && !wantRestart) {
+      const char *dot = strrchr(p, '.'); int up = dot && !strcasecmp(dot, ".img") ? 2 : 1;
+      for (char *sl; up-- && (sl = strrchr(p, '/')); ) { if (sl == p || sl[-1] == ':') { sl[1] = 0; break; } *sl = 0; }
+      if (stat(p, &st) || !S_ISDIR(st.st_mode)) snprintf(p, sizeof p, ".");
+      snprintf(gamesRoot, sizeof gamesRoot, "%s", p); title(NULL);
+      SDL_Event ev; SDL_Delay(200); while (SDL_PollEvent(&ev)) {}
+      menu(gamesRoot);
+    }
+  }
   logm(wantRestart ? "restarting (a new build, perhaps)" : "bye"); logKeep();
   if (outBy == OUT_EGL) egl_close(); else if (outBy == OUT_FB) fb_close();
   if (outBy != OUT_SDL) { logm("the screen closed"); logKeep(); }

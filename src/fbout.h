@@ -8,6 +8,19 @@
 
 typedef void (*fbout_log)(const char *fmt, ...);
 
+#ifdef _WIN32                              // (a console's matter)
+static inline int egl_open(fbout_log log) { (void)log; return -1; }
+static inline void egl_swap(void) { }
+static inline int egl_take(void) { return -1; }
+static inline void egl_give(void) { }
+static inline void egl_close(void) { }
+static inline int fb_open(fbout_log log) { (void)log; return -1; }
+static inline void fb_upload(const uint32_t *px, int w, int h) { (void)px; (void)w; (void)h; }
+static inline void fb_show(int x, int y, int w, int h, int scan, int smooth) { (void)x; (void)y; (void)w; (void)h; (void)scan; (void)smooth; }
+static inline void fb_stats(char *out, int n) { if (n) *out = 0; }
+static inline void fb_close(void) { }
+static inline void fbout_size(int *w, int *h) { *w = *h = 0; }
+#else
 // OpenGL ES on the framebuffer: 0 and its context is current on this thread, or -1 (the log says why)
 int  egl_open(fbout_log log);
 void egl_swap(void);
@@ -26,4 +39,5 @@ void fbout_size(int *w, int *h);                          // the screen, whichev
 
 // (the scaling alone, for tests: into any 32-bit picture; swapRB: blue in the low byte)
 void fb_scale(uint32_t *out, int stride, const uint32_t *px, int pw, int ph, int w, int h, int scan, int smooth, int swapRB);
+#endif
 #endif

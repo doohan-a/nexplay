@@ -72,6 +72,13 @@ int nx_pi_line(char *out, size_t n);
 // reset line was let go. All called as the emulation runs, on its thread.
 typedef struct { void (*put)(uint8_t c); int (*get)(void); int (*speed)(void); void (*tick)(void); void (*restart)(void); } nx_wifi_t;
 void nx_wifi(const nx_wifi_t *dev);
+// A tape, played by the Pi into the Next's EAR (nextreg 0xA2 bit 0 joins them): the signal, as tape_signal gives it (tape.h;
+// the core frees it), and how many of its T-states go by in one of 3.5 MHz's. It starts when a program listens (port 0xFE
+// read over and over). NULL: stopped. nx_tape_on: is it going, and was it listened to in the last frame?
+void nx_tape(uint32_t *signal, size_t n, double speed);
+int nx_tape_on(void);
+void nx_tape_sound(int on);                          // is the tape heard, in nx_sound? (off until asked)
+void nx_pi_uart(const nx_wifi_t *dev);                // the same for UART 1, the Pi's (pishell.c): then nx_pi_line gets nothing
 // a log of the first time a game uses something not emulated (a port, a Next register, an esxDOS call, the ROM);
 // NULL to stop. Call before nx_load to see the .nex's header too.
 void nx_debug(FILE *f);
