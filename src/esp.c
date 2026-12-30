@@ -120,7 +120,8 @@ static void linkFree(link_t *l) {
   jobDrop(l->job); l->job = NULL; l->s = NOSOCK; l->st = L_FREE; l->outN = l->outI = 0;
 }
 static void linkEnd(int i, int told) {     // (closed, by either end)
-  linkFree(&lk[i]); passing = 0;
+  linkFree(&lk[i]);
+  if (passing) return;                     // (straight through: not a word of it, and only "+++" ends that. What's sent next connects again)
   if (told) { if (mux) out("%d,", i); out("CLOSED\r\n"); }
 }
 static void fresh(void) {
@@ -146,20 +147,21 @@ static void nonBlocking(sock_t s) {
 static void connected(int i) {
   link_t *l = &lk[i]; struct sockaddr_in me; socklen_t n = sizeof me;
   l->st = L_OPEN; if (!getsockname(l->s, (struct sockaddr *)&me, &n)) l->lport = ntohs(me.sin_port);
-  say("WiFi: connected to %s, %s port %d", l->host, l->udp ? "UDP" : "TCP", l->port);
+  say("WiFi: connected to %s, %s port %d%s", l->host, l->udp ? "UDP" : "TCP", l->port, passing ? ", again" : "");
+  if (passing) return;
   if (mux) out("%d,", i);
   out("CONNECT\r\n"); ok(); doing = DO_NOTHING;
 }
 static void connectFailed(int i, const char *why) {
   link_t *l = &lk[i]; say("WiFi: no connection to %s, %s port %d: %s", l->host, l->udp ? "UDP" : "TCP", l->port, why);
-  linkFree(l); doing = DO_NOTHING;
-  error(); if (mux) out("%d,", i); out("CLOSED\r\n");
+  linkFree(l); if (passing) { passN = 0; return; }
+  doing = DO_NOTHING; error(); if (mux) out("%d,", i); out("CLOSED\r\n");
 }
 static void connecting(int i) {            // (one step of it: called each millisecond until it's made or not)
   link_t *l = &lk[i];
   if (l->st == L_LOOKUP) {
     if (!jobDone(l->job)) { if (wallMs() - l->since > CONNECT_MS) connectFailed(i, "the name wasn't found in time"); return; }
-    if (!l->job->found) { out("DNS Fail\r\n"); connectFailed(i, "no such name (or no network)"); return; }
+    if (!l->job->found) { if (!passing) out("DNS Fail\r\n"); connectFailed(i, "no such name (or no network)"); return; }
     memset(&l->to, 0, sizeof l->to); l->to.sin_family = AF_INET; l->to.sin_port = htons((uint16_t)l->port); l->to.sin_addr = l->job->ip;
     jobDrop(l->job); l->job = NULL;
     l->s = socket(AF_INET, l->udp ? SOCK_DGRAM : SOCK_STREAM, 0);
@@ -290,7 +292,7 @@ static void command(char *c) {
   if (IS("+CIPMUX")) {
     if (!set) { out("+CIPMUX:%d\r\n", mux); ok(); return; }
     for (int i = 0; i < NLINK; i++) if (lk[i].st != L_FREE) { out("link is builded\r\n"); error(); return; }   // (its own words)
-    if (through) { error(); return; }
+    if (through && strcmp(arg[0], "0")) { error(); return; }   // (many at once, no; one, as it is, yes)
     flag(&mux, 1); return;
   }
   if (IS("+CIPMODE")) { if (!set) { out("+CIPMODE:%d\r\n", through); ok(); } else if (mux) error(); else flag(&through, 1); return; }
@@ -351,10 +353,16 @@ static void tick(void) {                   // each millisecond of the Next's tim
   }
   if (passing) {                           // (a packet goes after 20 ms' quiet, or full)
     link_t *l = &lk[0];
-    if (l->outN) { if (sendSome(l) < 0) linkEnd(0, 1); }
-    else if (passN && (ms - passAt >= 20 || passN >= PACKET)) {
-      if (passN == 3 && !memcmp(pass, "+++", 3)) passing = 0;
-      else { memcpy(l->out, pass, passN); l->outN = passN; l->outI = 0; if (sendSome(l) < 0) linkEnd(0, 1); }
+    int go = passN && (ms - passAt >= 20 || passN >= PACKET), off = go && passN == 3 && !memcmp(pass, "+++", 3);
+    if (l->st == L_LOOKUP || l->st == L_CONNECT) {         // (connecting again: what's to go waits)
+      if (go && passN >= 3 && !memcmp(pass + passN - 3, "+++", 3)) { linkFree(l); passing = passN = 0; } else connecting(0);
+    } else if (l->outN) { if (sendSome(l) < 0) linkEnd(0, 1); }
+    else if (go) {
+      if (off) passing = 0;
+      else if (l->st == L_FREE) {
+        if ((l->job = jobStart(l->host))) { l->since = wallMs(); l->st = L_LOOKUP; } else passN = 0;
+        return;
+      } else { memcpy(l->out, pass, passN); l->outN = passN; l->outI = 0; if (sendSome(l) < 0) linkEnd(0, 1); }
       passN = 0;
     }
   }

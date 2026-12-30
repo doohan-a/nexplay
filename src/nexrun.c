@@ -162,6 +162,7 @@ int main(int argc, char **argv) {
     int r = nx_boot_os(argv[2], argv[3], getenv("NEXRUN_SDWRITE") != NULL, getenv("NEXRUN_SD2"));
     if (getenv("NEXRUN_SD2WRITE")) vfat_set_writeback(1);
     if (r) { fprintf(stderr, "nexrun: NextZXOS didn't start (%d: %s)\n", r, r == -1 ? "NEXRUN_ROM=enNextZX.rom first" : r == -2 ? "the DivMMC ROM" : "the card's image"); return 1; }
+    if (!getenv("NEXRUN_NOWIFI")) { esp_start(piLog); atexit(esp_stop); }
     if (getenv("NEXRUN_PISHELL")) { pish_start(piRam, NULL, piLog); atexit(pish_stop); pi = 2; }
     snprintf(outDir, sizeof outDir, "%s", argv[4]); steps(argv[5]); return 0;
   }
