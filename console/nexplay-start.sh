@@ -20,6 +20,11 @@ chmod +x nexplay nexrun nexrun.old 2>/dev/null
 	[ -e "$D/usb-probe.sh" ] && sh "$D/usb-probe.sh"   # (what the USB OTG port could be: a report only)
 	[ -e "$D/usb-serial" ] && sh "$D/usb-serial.sh"     # (a command line from a PC over the OTG port)
 } >> "$LOG" 2>&1 &
+if [ -e "$D/net/usb-net.sh" ]; then
+	# a USB network adapter: its own log, copied to the stick while it's new (nexplay-net.txt), as it runs on
+	sh "$D/net/usb-net.sh" >> /tmp/nexplay-net.txt 2>&1 &
+	( for t in 3 5 10 15 30 60 120; do sleep $t; cp /tmp/nexplay-net.txt /tmp/pcu/nexplay-net.txt 2>/dev/null; done; sync ) &
+fi
 if [ -e "$D/bench" ]; then
 	# the games named in it (one a line, from ZX-Next-Games), or the first game: the emulation alone, the CPU at the
 	# game's own speed and forced to 14 MHz (50 frames/s is real time; the picture and sound need a little more)
