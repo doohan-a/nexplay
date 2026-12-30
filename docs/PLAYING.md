@@ -145,10 +145,12 @@ called `nexplay`, and any name and password a program gives it will do. `127.0.0
 test can run beside nexplay.
 
 A game can so reach what this machine can, the internet and the home network, as on a real Next: `wifi = off` in its
-`.keys` file stops it. A THESpectrum has no network of its own, so there a program finds the ESP, but can't connect.
+`.keys` file stops it. A THESpectrum has no network of its own: with a USB network adapter
+it has one ([the install guide](../install/README.md#1-the-stick) says which), and without it a program finds the ESP, but can't connect.
 
 What it hasn't: SSL, being a server, the ESP's own access point, and the UART's interrupts and flow control. It is there for
-a program that talks to the ESP itself. NextZXOS's own network commands haven't been tried.
+a program that talks to the ESP itself. SPUN, NextZXOS's package
+manager, works.
 
 ## If there's no picture on THESpectrum
 

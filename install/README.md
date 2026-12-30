@@ -69,6 +69,12 @@ NextZXOS that's already there: what you've saved is inside its card image. Insid
 that folder on the stick a couple of seconds after NextZXOS has finished writing, but a file you delete or rename there stays
 on the stick under its old name.
 
+**A network, for games that use the Next's WiFi**, is optional too: plug a USB network adapter into another of the three USB
+sockets on the Home button's side, with a cable to your router, before you switch on. nexplay's drivers for it are on the stick,
+in `nexplay\net`. So far they're for the console's **firmware 1.0.0** only, and tried with one adapter, an ASIX **AX88179B**; others
+with the standard "CDC Ethernet" mode may work. `nexplay-net.txt` at the top of the stick says how it went: *connected* is good.
+To do without it, delete `nexplay\net`.
+
 ## 2. The console, in FEL mode
 
 1. Switch the console off and unplug everything.

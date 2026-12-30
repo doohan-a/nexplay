@@ -179,5 +179,6 @@ are kept there by package name (`mingw-w64-` and the name here).
 | --- | --- | --- |
 | `sunxi-fel.exe`: linux-sunxi's sunxi-tools 1.4.2 | GPL 2 | [sunxi-tools](https://github.com/linux-sunxi/sunxi-tools/tree/v1.4.2), and in the package (`fel/source`) |
 | libusb 1.0.30, in it | LGPL 2.1 | [libusb](https://github.com/libusb/libusb/releases/tag/v1.0.30), and in the package (`fel/source`) |
+| `mii.ko`, `usbnet.ko`, `cdc_ether.ko`: Linux 3.4.39's drivers | GPL 2 | [Allwinner's kernel](https://github.com/allwinner-zh/linux-3.4-sunxi), and in the package (`net-source`) |
 
 What its scripts fetch from elsewhere is listed in the package's `fel/THIRD-PARTY.txt`.

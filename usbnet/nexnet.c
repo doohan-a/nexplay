@@ -160,7 +160,7 @@ int main(int n, char **v) {
   int said = 0;
   for (;;) {
     memset(&r, 0, sizeof r); if (req(SIOCGIFFLAGS, &r)) { say("%s is gone", ifn); return 1; }
-    if (!(r.ifr_flags & IFF_UP)) { r.ifr_flags |= IFF_UP; if (req(SIOCSIFFLAGS, &r)) { say("can't start %s: %s", ifn, strerror(errno)); return 1; } }
+    if (!(r.ifr_flags & IFF_UP)) { r.ifr_flags |= IFF_UP; if (req(SIOCSIFFLAGS, &r)) { say("can't start %s: %s", ifn, strerror(errno)); return 1; } sleep(3); }   // (its first word on the cable is a guess)
     double t = now(); int c;
     while ((c = carrier()) != 1) {
       if (c < 0 && if_nametoindex(ifn) == 0) { say("%s is gone", ifn); return 1; }

@@ -7,6 +7,7 @@
 # Before it:
 #   sh build.sh                                      build\arm\nexplay, nexrun
 #   sh install/fel/build-sunxi-fel.sh                build\fel\sunxi-fel.exe (from source)
+#   sh usbnet/build-modules.sh ...                   build\usbnet\*.ko, and the three drivers' .c in build\usbnet\src\
 #                                                           (and for -Private:)
 #   node install/rescue/make-rescue.mjs nanda.img build\rescue\nexplay-rescue.img
 #                                                           (nanda.img: a THESpectrum's boot partition, dd if=/dev/nanda)
@@ -18,7 +19,8 @@ $repo = Split-Path -Parent $here
 $out = Join-Path $repo ('build\nexplay-thespectrum' + $(if ($Private) { '-private' }))
 $felDir = Join-Path $repo 'build\fel'
 if ($FelKit) { foreach ($n in 'fes1.fex', 'u-boot.fex') { Copy-Item (Join-Path $FelKit "boot\$n") $felDir -Force } }
-$need = @('build\arm\nexplay', 'build\arm\nexrun', 'build\fel\sunxi-fel.exe', 'build\fel\sunxi-tools-LICENSE.md', 'build\fel\libusb-COPYING', 'build\fel\src\sunxi-tools-1.4.2.zip', 'build\fel\src\libusb-1.0.30.tar.bz2')
+$need = @('build\arm\nexplay', 'build\arm\nexrun', 'build\fel\sunxi-fel.exe', 'build\fel\sunxi-tools-LICENSE.md', 'build\fel\libusb-COPYING', 'build\fel\src\sunxi-tools-1.4.2.zip', 'build\fel\src\libusb-1.0.30.tar.bz2',
+  'build\nexnet-arm', 'build\usbnet\mii.ko', 'build\usbnet\usbnet.ko', 'build\usbnet\cdc_ether.ko', 'build\usbnet\src\usbnet.c')
 if ($Private) { $need += 'build\fel\fes1.fex', 'build\fel\u-boot.fex', 'build\rescue\nexplay-rescue.img' }
 foreach ($f in $need) { if (-not (Test-Path (Join-Path $repo $f))) { throw "missing ${f}: see the top of this script" } }
 
@@ -31,6 +33,14 @@ Lf "$repo\console\S97nexplay" "$out\S97nexplay"
 Lf "$repo\console\nexplay-start.sh" "$out\stick\nexplay\nexplay-start.sh"
 Lf "$repo\console\usb-serial.sh" "$out\stick\nexplay\usb-serial.sh"
 Copy-Item "$repo\build\arm\nexplay", "$repo\build\arm\nexrun" "$out\stick\nexplay"
+# the USB network adapter's: the drivers and what sets them up, and their source
+$net = "$out\stick\nexplay\net"; New-Item -ItemType Directory -Force $net, "$out\net-source" | Out-Null
+Copy-Item "$repo\build\usbnet\mii.ko", "$repo\build\usbnet\usbnet.ko", "$repo\build\usbnet\cdc_ether.ko" $net
+Copy-Item "$repo\build\nexnet-arm" "$net\nexnet"
+Lf "$repo\usbnet\usb-net.sh" "$net\usb-net.sh"
+Copy-Item "$repo\build\usbnet\src\*.c", "$repo\usbnet\nexnet.c" "$out\net-source"
+Lf "$repo\usbnet\build-modules.sh" "$out\net-source\build-modules.sh"
+Lf "$repo\usbnet\kernel-config" "$out\net-source\kernel-config"
 if ($Private -and (Test-Path "$repo\build\48.rom")) { Copy-Item "$repo\build\48.rom" "$out\stick\nexplay" }
 foreach ($n in 'sunxi-fel.exe', 'sunxi-tools-LICENSE.md', 'libusb-COPYING') { Copy-Item "$felDir\$n" "$out\fel" }
 New-Item -ItemType Directory -Force "$out\fel\source" | Out-Null                # (sunxi-fel's, as its licence asks)
@@ -43,6 +53,11 @@ sunxi-fel.exe
   linux-sunxi's sunxi-tools v1.4.2 (GPL-2.0, sunxi-tools-LICENSE.md), https://github.com/linux-sunxi/sunxi-tools,
   built with libusb 1.0.30 (LGPL-2.1, libusb-COPYING), https://github.com/libusb/libusb, by nexplay's
   install/fel/build-sunxi-fel.sh, unchanged. The source of both, and that script, are in source\.
+
+mii.ko, usbnet.ko, cdc_ether.ko (stick\nexplay\net\)
+  Linux 3.4.39's drivers for USB network adapters (GPL-2.0), unchanged, from Allwinner's kernel source,
+  https://github.com/allwinner-zh/linux-3.4-sunxi, built to match the console's kernel. Their source, the kernel's
+  settings and how to build them are in net-source\ beside the README.
 
 @@SPLIT@@fes1.fex, u-boot.fex
   The Allwinner H3's DRAM set-up (fes1) and Allwinner's U-Boot 2011.09 (GPL-2.0), as built for FEL boot by TheC64

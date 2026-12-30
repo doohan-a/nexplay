@@ -50,6 +50,20 @@ foreach ($n in 'nexplay-start.sh', 'usb-serial.sh') {                 # (LF only
   [IO.File]::WriteAllText("$d\$n", $t)
   Write-Host "  nexplay\$n"
 }
+# the USB network adapter's drivers and set-up (in a package, or built here)
+$net = Join-Path $pkg 'net'; $netSrc = @{}
+if (Test-Path "$pkg\nexplay") { foreach ($n in 'mii.ko', 'usbnet.ko', 'cdc_ether.ko', 'nexnet', 'usb-net.sh') { $netSrc[$n] = Join-Path $net $n } }
+else {
+  foreach ($n in 'mii.ko', 'usbnet.ko', 'cdc_ether.ko') { $netSrc[$n] = Join-Path $repo "build\usbnet\$n" }
+  $netSrc['nexnet'] = Join-Path $repo 'build\nexnet-arm'; $netSrc['usb-net.sh'] = Join-Path $repo 'usbnet\usb-net.sh'
+}
+if (@($netSrc.Values | Where-Object { -not (Test-Path $_) }).Count -eq 0) {
+  New-Item -ItemType Directory -Force "$d\net" | Out-Null
+  foreach ($n in 'mii.ko', 'usbnet.ko', 'cdc_ether.ko', 'nexnet') { Copy-Item $netSrc[$n] "$d\net\$n" -Force }
+  [IO.File]::WriteAllText("$d\net\usb-net.sh", ([IO.File]::ReadAllText($netSrc['usb-net.sh']) -replace "`r`n", "`n"))
+  if (Test-Path "$d\net\trying") { Remove-Item "$d\net\trying" }      # (new drivers: another go)
+  Write-Host '  nexplay\net (for a USB network adapter)'
+}
 if ($UsbShell) { New-Item -ItemType File -Force "$d\usb-serial" | Out-Null; Write-Host '  nexplay\usb-serial (the USB shell: on)' }
 elseif (Test-Path "$d\usb-serial") { Remove-Item "$d\usb-serial"; Write-Host '  (the USB shell: off)' }
 if (-not (Test-Path $src['48.rom'])) { Write-Host '  (no 48.rom: games made with NextBuild need it in nexplay\, the Sinclair 48K ROM)' -ForegroundColor DarkGray }

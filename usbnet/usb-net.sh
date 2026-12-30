@@ -29,6 +29,11 @@ until find_it; do i=$((i + 1)); [ $i -ge 10 ] && { say "no USB network adapter";
 say "adapter $id ($(cat "$A/product" 2>/dev/null), version $(cat "$A/bcdDevice" 2>/dev/null)), in mode $(cat "$A/bConfigurationValue") of $(cat "$A/bNumConfigurations")"
 
 if [ "$(uname -r)" != 3.4.39 ]; then say "its drivers are for Linux 3.4.39, not $(uname -r)"; exit 1; fi
+# (tried only with firmware 1.0.0's kernel: a file named "any-firmware" here tries them on another)
+case "$(uname -v)" in
+*"Aug 1 23:31:06 UTC 2024"*) ;;
+*) if [ ! -e "$N/any-firmware" ]; then say "its drivers are for firmware 1.0.0, and this is another ($(uname -v)): not loaded"; exit 1; fi ;;
+esac
 if [ -e "$N/trying" ]; then say "the drivers stopped the console last time, so they weren't loaded (delete nexplay/net/trying to try again)"; exit 1; fi
 echo "loading the network drivers" > "$N/trying"; sync
 for m in mii usbnet cdc_ether; do
