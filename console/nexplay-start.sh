@@ -41,6 +41,7 @@ if [ -e "$D/bench" ]; then
 	done
 fi
 while :; do
+	cd "$D"                                  # (again: if the stick dropped out and came back, the old one is gone)
 	chmod +x nexplay 2>/dev/null
 	./nexplay --log "$LOG" "$GAMES" >> "$LOG" 2>&1
 	rc=$?
