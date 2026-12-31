@@ -11,7 +11,7 @@ A PC keyboard's punctuation keys and number pad type what's on them, unless a ga
 so for the symbols on the Spectrum's digits use Ctrl: Ctrl+8 is `(`, Ctrl+P is `"`.
 A joystick is the Kempston joystick (its buttons all fire); for a game that wants keys instead, its `.keys` file says so (below). Esc, Home (THESpectrum's key on the back) and F5 pause the game: it stops where it is, and a menu over its picture
 changes its CPU speed and the display (scanlines, scaling, CRT curve, RF noise), at once; Home again goes on from where
-it stopped, with the changes, and QUIT GAME goes back to the games (a game opened by itself: the ones in its folder). A USB mouse is the Kempston mouse.
+it stopped, with the changes, and QUIT GAME goes back to the games (a game opened by itself: the ones in its folder). In NextZXOS there's SOFT RESET too: it starts NextZXOS again, to get out of a game that has no way out. A USB mouse is the Kempston mouse.
 
 ## Games' files, ROMs and speed
 

@@ -900,7 +900,8 @@ static void typeTick(void) {
 // Home (or Esc, F5, a game's "quit" key) in a game: the game stops where it is (no frames, the sound paused) and this
 // menu is drawn over its picture, dimmed. Its CPU speed and the display settings change at once (the display's
 // through the same drawing, so they show on the menu as they're chosen); Home again (or RESUME) goes on with the game
-// from where it stopped. Returns 0 to go on, 1 to leave the game (QUIT GAME, or the PC asking), 2 to quit nexplay.
+// from where it stopped. In NextZXOS, SOFT RESET starts it again (most of its games have no way out of their own).
+// Returns 0 to go on, 1 to leave the game (QUIT GAME, or the PC asking; SOFT RESET with it to play again), 2 to quit nexplay.
 static int keysSpeed(const char *nexPath); static void setKeysSpeed(const char *nexPath, int sp);
 static const char *SPEED_NAME[] = { "AUTO", "3.5 MHZ", "7 MHZ", "14 MHZ", "28 MHZ" };   // (by the speed + 1)
 static void cycleDisplay(int which, int d) {   // a display setting round its values: 0 scanlines, 1 scaling, 2 curve, 3 noise
@@ -925,24 +926,26 @@ static int pauseMenu(const char *nexPath) {
   }
   if (audioDev) SDL_PauseAudioDevice(audioDev, 1);
   const char *name = strrchr(nexPath, '/'); name = name ? name + 1 : nexPath;
-  enum { P_RESUME, P_SPEED, P_SCAN, P_SCALE, P_CURVE, P_NOISE, P_QUIT, P_N };
-  static const char *LABEL[] = { "RESUME", "CPU SPEED", "SCANLINES", "SCALING", "CRT CURVE", "RF NOISE", "QUIT GAME" };
+  enum { P_RESUME, P_SPEED, P_SCAN, P_SCALE, P_CURVE, P_NOISE, P_RESET, P_QUIT, P_N };
+  static const char *LABEL[] = { "RESUME", "CPU SPEED", "SCANLINES", "SCALING", "CRT CURVE", "RF NOISE", "SOFT RESET", "QUIT GAME" };
+  const int os = isImg(nexPath);                             // (SOFT RESET: only in NextZXOS)
   int sel = P_RESUME, axisX = 0, axisY = 0, result = -1, speed = keysSpeed(nexPath);
   logm("paused"); logKeep();
   SDL_Event ev;
   while (result < 0) {
     if (remoteCheck()) { result = 1; break; }               // (the PC: another game, the games, a restart)
     memcpy(menuPx, pauseBg, sizeof menuPx);
-    const int bx = 36, by = 34, bw = NX_W - 72, bh = 176;
+    const int bx = 36, by = 34, bw = NX_W - 72, bh = os ? 191 : 176;
     for (int y = by; y < by + bh; y++) for (int x = bx; x < bx + bw; x++) menuPx[y * NX_W + x] = 0xFF2A1A12;
     for (int x = bx; x < bx + bw; x++) menuPx[by * NX_W + x] = menuPx[(by + bh - 1) * NX_W + x] = 0xFF6A3A1E;
     text(bx + 10, by + 8, "PAUSED", 0xFF3FD9FF, 2);
     char nm[40]; snprintf(nm, sizeof nm, "%s", name); char *dot = strrchr(nm, '.'); if (dot) *dot = 0; nm[38] = 0;
     text(bx + 10, by + 28, nm, 0xFFB0B0B0, 1);
     for (int i = 0; i < P_N; i++) {
-      int y = by + 46 + i * 15;
+      if (i == P_RESET && !os) continue;
+      int y = by + 46 + (i - (i > P_RESET && !os)) * 15;
       if (i == sel) { for (int yy = y - 3; yy < y + 12; yy++) for (int x = bx + 4; x < bx + bw - 4; x++) menuPx[yy * NX_W + x] = 0xFF6A3A1E; text(bx + 8, y, ">", 0xFFFFFFFF, 1); }
-      text(bx + 18, y, LABEL[i], i == P_QUIT ? 0xFF8080C0 : i == sel ? 0xFFFFFFFF : 0xFFD0D0D0, 1);
+      text(bx + 18, y, LABEL[i], i >= P_RESET ? 0xFF8080C0 : i == sel ? 0xFFFFFFFF : 0xFFD0D0D0, 1);
       const char *v = i == P_SPEED ? SPEED_NAME[speed + 1] : i == P_SCAN ? SCAN_NAME[scanlines] : i == P_SCALE ? SCALE_NAME[scaleMode]
                     : (i == P_CURVE || i == P_NOISE) && !useGL ? "NO OPENGL" : i == P_CURVE ? CURVE_NAME[crtCurve] : i == P_NOISE ? NOISE_NAME[rfNoise] : NULL;
       if (v) text(bx + bw - 10 - 6 * (int)strlen(v), y, v, i == P_SPEED && speed < 0 ? 0xFF808080 : 0xFF3FD9FF, 1);
@@ -970,7 +973,7 @@ static int pauseMenu(const char *nexPath) {
     if (remoteHome) { remoteHome = 0; result = 0; }
     if (remoteNav) { int c = remoteNav; remoteNav = 0; if (c == 'u') mv = -1; else if (c == 'd') mv = 1; else if (c == 'l') sp = -1; else if (c == 'r') sp = 1; else if (c == 'e') go = 1; }
     if (result >= 0) break;
-    if (mv) sel = (sel + mv + P_N) % P_N;
+    if (mv) do sel = (sel + mv + P_N) % P_N; while (sel == P_RESET && !os);
     int d = sp ? sp : go ? 1 : 0;
     if (d && sel == P_SPEED) {                               // this game's CPU speed: AUTO (its own), 3.5, 7, 14, 28 MHz
       speed = ((speed + 1 + d) % 5 + 5) % 5 - 1;
@@ -978,6 +981,7 @@ static int pauseMenu(const char *nexPath) {
     }
     if (d && sel >= P_SCAN && sel <= P_NOISE) cycleDisplay(sel - P_SCAN, d);
     if (go && sel == P_RESUME) result = 0;
+    if (go && sel == P_RESET) { snprintf(pendingPlay, sizeof pendingPlay, "%s", nexPath); logm("NextZXOS: soft reset"); result = 1; }
     if (go && sel == P_QUIT) result = 1;
     SDL_Delay(16);
   }
